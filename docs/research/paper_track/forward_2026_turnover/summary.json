@@ -1,262 +1,262 @@
 {
   "annualization_periods_per_year": 252,
   "benchmark": {
-    "annualized_return": -0.506542130693343,
-    "annualized_volatility": 0.3968919895603408,
+    "annualized_return": -0.43223457871253335,
+    "annualized_volatility": 0.39415206472401004,
     "definition": "equal-weight daily-rebalanced mean of the cached universe's pct_chg close-to-close returns over the same window; stale observations are excluded from that session",
     "max_drawdown": -0.15832420584087437,
-    "sharpe_ratio": -1.351859308845463,
-    "total_return": -0.08834531635220633
+    "sharpe_ratio": -1.1727315929099484,
+    "total_return": -0.0735279602157689
   },
   "benchmark_definition": "equal-weight daily-rebalanced mean of the cached universe's pct_chg close-to-close returns over the same window; stale observations are excluded from that session",
   "book": {
-    "as_of": "2026-12-09",
+    "as_of": "2026-12-10",
     "cash": 0.0,
     "positions": [
       {
         "code": "000025",
-        "reference_price": 13.043592460732985,
-        "shares": 344.62202405518724,
-        "value": 4495.109234768782
+        "reference_price": 13.121798575755307,
+        "shares": 347.3916419647603,
+        "value": 4558.403152762489
       },
       {
         "code": "000543",
-        "reference_price": 7.471110974730508,
-        "shares": 9306.96879866629,
-        "value": 69533.39673319014
+        "reference_price": 7.384163865983311,
+        "shares": 9327.023369580382,
+        "value": 68872.26894283736
       },
       {
         "code": "000631",
-        "reference_price": 2.5479003190843827,
-        "shares": 19551.30329529761,
-        "value": 49814.77190460433
+        "reference_price": 2.5461070900357314,
+        "shares": 19644.367893234765,
+        "value": 50016.66437223532
       },
       {
         "code": "000726",
-        "reference_price": 5.872729370064703,
-        "shares": 3695.7980714112937,
-        "value": 21704.42187980559
+        "reference_price": 5.891795086568316,
+        "shares": 3702.643926460214,
+        "value": 21815.219293230308
       },
       {
         "code": "000755",
-        "reference_price": 4.611046919885094,
-        "shares": 20898.215186730282,
-        "value": 96362.65076786856
+        "reference_price": 4.603034411517851,
+        "shares": 20980.004002888643,
+        "value": 96571.68037907868
       },
       {
         "code": "000801",
-        "reference_price": 10.062910760043353,
-        "shares": 1238.1602135531937,
-        "value": 12459.49573562201
+        "reference_price": 9.978653709551468,
+        "shares": 1241.1471107171533,
+        "value": 12384.977220456807
       },
       {
         "code": "000883",
-        "reference_price": 4.542730356646289,
-        "shares": 21639.646404249357,
-        "value": 98303.07862767528
+        "reference_price": 4.443612745472606,
+        "shares": 21438.379783141332,
+        "value": 95263.85764664906
       },
       {
         "code": "000948",
-        "reference_price": 13.893057889454159,
-        "shares": 2746.60768308121,
-        "value": 38158.77954066681
+        "reference_price": 14.30567429188352,
+        "shares": 2742.0568048483747,
+        "value": 39226.97154000366
       },
       {
         "code": "001256",
-        "reference_price": 17.4232957695862,
-        "shares": 1081.0319615026017,
-        "value": 18835.139601635754
+        "reference_price": 17.425244164399256,
+        "shares": 1110.7705087416855,
+        "value": 19355.447325437846
       },
       {
         "code": "002262",
-        "reference_price": 23.243548600634256,
-        "shares": 4241.0011408821465,
-        "value": 98575.9161334395
+        "reference_price": 23.71360704523313,
+        "shares": 4237.6216097801325,
+        "value": 100489.2936607143
       },
       {
         "code": "002310",
-        "reference_price": 2.1698942066218283,
-        "shares": 7305.925469220935,
-        "value": 15853.085349673369
+        "reference_price": 2.1731664007490386,
+        "shares": 7362.309328950787,
+        "value": 15999.52326559705
       },
       {
         "code": "002508",
-        "reference_price": 14.7579043860503,
-        "shares": 6345.861393971461,
-        "value": 93651.61569935869
+        "reference_price": 15.06495051165216,
+        "shares": 6360.486992752957,
+        "value": 95820.42177583057
       },
       {
         "code": "002698",
-        "reference_price": 9.92250827551383,
-        "shares": 5057.326995625453,
+        "reference_price": 9.924148549852962,
+        "shares": 5056.491114979989,
         "value": 50181.368966073045
       },
       {
         "code": "002920",
-        "reference_price": 74.63845785767995,
-        "shares": 169.9026804849907,
-        "value": 12681.27405728584
+        "reference_price": 74.60246926083208,
+        "shares": 169.1712163023461,
+        "value": 12620.590464013349
       },
       {
         "code": "002937",
-        "reference_price": 17.887671368021046,
-        "shares": 487.4610424775125,
-        "value": 8719.54293255069
+        "reference_price": 18.193190904065602,
+        "shares": 490.65747847798116,
+        "value": 8926.625174457371
       },
       {
         "code": "002986",
-        "reference_price": 8.616984789008832,
-        "shares": 9429.426076611711,
-        "value": 81253.22107124634
+        "reference_price": 8.612923897970333,
+        "shares": 9533.17585384719,
+        "value": 82108.5181351542
       },
       {
         "code": "003018",
-        "reference_price": 27.548851931961234,
-        "shares": 389.13478012704985,
-        "value": 10720.216439296388
+        "reference_price": 27.83306641571317,
+        "shares": 389.68876217130565,
+        "value": 10846.233198971004
       },
       {
         "code": "003035",
-        "reference_price": 4.647823937121629,
-        "shares": 14890.753893509498,
-        "value": 69209.60238804054
+        "reference_price": 4.7503855725520125,
+        "shares": 15003.237931711024,
+        "value": 71271.16501236515
       },
       {
         "code": "300559",
-        "reference_price": 10.51063417550152,
-        "shares": 3261.931961732297,
-        "value": 34284.9735551442
+        "reference_price": 10.688247884695587,
+        "shares": 3293.9303466829538,
+        "value": 35206.34406026868
       },
       {
         "code": "300636",
-        "reference_price": 6.1317598739194805,
-        "shares": 16099.399663366108,
-        "value": 98717.6528500211
+        "reference_price": 6.150271045174196,
+        "shares": 16183.322381733238,
+        "value": 99531.81905909344
       },
       {
         "code": "300888",
-        "reference_price": 28.460282577971885,
-        "shares": 3444.355466632984,
-        "value": 98027.32987935694
+        "reference_price": 28.612434010020547,
+        "shares": 3476.9137840665994,
+        "value": 99482.9662051364
       },
       {
         "code": "300999",
-        "reference_price": 24.892402054442734,
-        "shares": 1454.9329469679815,
-        "value": 36216.775878182205
+        "reference_price": 25.30994757894831,
+        "shares": 1460.6947502841513,
+        "value": 36970.10755853686
       },
       {
         "code": "600248",
-        "reference_price": 2.2716822885047883,
-        "shares": 8551.54155445213,
-        "value": 19426.385488661606
+        "reference_price": 2.2816007401238245,
+        "shares": 8626.397895966045,
+        "value": 19681.99582403873
       },
       {
         "code": "600388",
-        "reference_price": 16.733610636065762,
-        "shares": 5871.7462075664935,
-        "value": 98255.51479121349
+        "reference_price": 16.569263162072826,
+        "shares": 5869.888234983436,
+        "value": 97259.72289739572
       },
       {
         "code": "600436",
-        "reference_price": 135.8123621333633,
-        "shares": 766.3317142499241,
-        "value": 104077.32028999178
+        "reference_price": 141.85110466482553,
+        "shares": 774.6543603655796,
+        "value": 109885.5767512813
       },
       {
         "code": "600579",
-        "reference_price": 6.150329261486947,
-        "shares": 7346.418619821486,
-        "value": 45182.893404620634
+        "reference_price": 6.160561266406171,
+        "shares": 7430.047400143041,
+        "value": 45773.262220883094
       },
       {
         "code": "600817",
-        "reference_price": 8.063604137282558,
-        "shares": 11888.185607230738,
-        "value": 95861.62264724875
+        "reference_price": 8.084333378290525,
+        "shares": 11903.81007540197,
+        "value": 96234.3691214032
       },
       {
         "code": "600872",
-        "reference_price": 20.037814829305507,
-        "shares": 5120.731468956422,
-        "value": 102608.26896554636
+        "reference_price": 20.387725564166757,
+        "shares": 5141.308192531243,
+        "value": 104819.58047012919
       },
       {
         "code": "600888",
-        "reference_price": 7.958485908312974,
-        "shares": 193.35701283837977,
-        "value": 1538.8290619477361
+        "reference_price": 8.024022452994828,
+        "shares": 194.4275698217711,
+        "value": 1560.091185731111
       },
       {
         "code": "601058",
-        "reference_price": 12.577645387645791,
-        "shares": 7852.675301395306,
-        "value": 98768.16528527469
+        "reference_price": 12.689992760452274,
+        "shares": 7839.695284541048,
+        "value": 99485.67640497773
       },
       {
         "code": "601100",
-        "reference_price": 103.60930323085034,
-        "shares": 1003.2897341135334,
-        "value": 103950.1502901683
+        "reference_price": 104.52134973436489,
+        "shares": 1000.6594694842622,
+        "value": 104590.2783749686
       },
       {
         "code": "601727",
-        "reference_price": 6.2664835444945535,
-        "shares": 544.3929594139339,
-        "value": 3411.429521906108
+        "reference_price": 6.334509299507464,
+        "shares": 541.5554110337091,
+        "value": 3430.4877873916175
       },
       {
         "code": "603060",
-        "reference_price": 4.364435060630005,
-        "shares": 8807.221322035537,
-        "value": 38438.54552462004
+        "reference_price": 4.40498590650157,
+        "shares": 8865.207021326907,
+        "value": 39051.111987163786
       },
       {
         "code": "603205",
-        "reference_price": 19.007833370462823,
-        "shares": 105.5125564188839,
-        "value": 2005.5650909017027
+        "reference_price": 19.192417821216058,
+        "shares": 106.45451323635582,
+        "value": 2043.119496986316
       },
       {
         "code": "603237",
-        "reference_price": 13.074264829003816,
-        "shares": 531.9044883341869,
-        "value": 6954.26014421693
+        "reference_price": 13.401444299181174,
+        "shares": 543.551497010534,
+        "value": 7284.375110923214
       },
       {
         "code": "603380",
-        "reference_price": 24.06067768932435,
-        "shares": 342.6619100712032,
-        "value": 8244.677774631466
+        "reference_price": 24.3107870017771,
+        "shares": 341.1054679756147,
+        "value": 8292.54237709667
       },
       {
         "code": "603580",
-        "reference_price": 57.668373575583715,
-        "shares": 105.42410854513408,
-        "value": 6079.636875453679
+        "reference_price": 58.11747746294649,
+        "shares": 104.6442825667098,
+        "value": 6081.661733696961
       },
       {
         "code": "603605",
-        "reference_price": 48.99238110049251,
-        "shares": 30.361995475755364,
-        "value": 1487.5064533196362
+        "reference_price": 50.79129728024666,
+        "shares": 30.712990936923408,
+        "value": 1559.9526530427981
       },
       {
         "code": "603726",
-        "reference_price": 20.05318417990024,
-        "shares": 4494.063369815267,
-        "value": 90120.28047104867
+        "reference_price": 20.19345699108836,
+        "shares": 4498.4628728167,
+        "value": 90839.51654823183
       },
       {
         "code": "603861",
-        "reference_price": 9.868272566042677,
-        "shares": 1372.7061849321456,
-        "value": 13546.238786002998
+        "reference_price": 10.083300162882095,
+        "shares": 1386.281768543454,
+        "value": 13978.295182554688
       }
     ],
-    "positions_value": 1957716.7100922808
+    "positions_value": 1979372.0825367996
   },
-  "cache_last_date": "2026-12-09",
+  "cache_last_date": "2026-12-10",
   "capital": 2000000.0,
   "cost_mode": "impact",
   "costs": {
@@ -265,12 +265,12 @@
   },
   "disclaimer": "paper tracking only; style-tilt demo, not validated alpha",
   "first_ledger_date": "2026-10-26",
-  "last_ledger_date": "2026-12-09",
+  "last_ledger_date": "2026-12-10",
   "max_stale_sessions": 20,
   "mode": "rolling",
   "n_pending_targets": 0,
   "n_rebalances": 3,
-  "n_sessions": 33,
+  "n_sessions": 34,
   "n_targets": 3,
   "pending_targets": [],
   "raw_price_mode": "amount_over_volume",
@@ -321,15 +321,15 @@
   "risk_free_rate": 0.03,
   "roll_ledger_version": 1,
   "since_inception": {
-    "annualized_return": -0.15055861527322845,
-    "annualized_volatility": 0.21862808756706853,
-    "final_nav": 1957716.710092,
+    "annualized_return": -0.07396346507144025,
+    "annualized_volatility": 0.2176007537514362,
+    "final_nav": 1979372.082537,
     "max_drawdown": -0.08793444721097254,
     "max_drawdown_peak": "2026-11-11",
     "max_drawdown_trough": "2026-11-26",
     "n_stale_days": 1,
-    "sharpe_ratio": -0.8258710821766598,
-    "total_return": -0.02114164495400006
+    "sharpe_ratio": -0.4777716220146782,
+    "total_return": -0.010313958731499984
   },
   "stale_policy": "a session is stale when the raw price amount/volume, pct_chg or volume is missing/invalid or the volume is zero; hold at the last valid raw price (return 0, flagged stale); when the price returns the resume-day pct_chg carries the gap return; after max_stale_sessions consecutive stale sessions, liquidate at the last valid raw price with no extra trade cost (no tradable price exists) and hold the proceeds as cash",
   "target_files": [
@@ -356,8 +356,8 @@
   ],
   "targets_sha256": "ee13b620a4ff7b25fddfacc0878c25982b2bcb2201a31da17368cf1f005bd38c",
   "tracking": {
-    "difference": 0.06720367139820627,
-    "tracking_error": 0.22114320005194396
+    "difference": 0.06321400148426892,
+    "tracking_error": 0.21863116050338763
   },
   "tradable_gate": "execution buys require raw price amount/volume > 0, finite pct_chg, volume > 0 (R9 tradable_mask) and pct_chg <= 9.8% (R19a limit-up approximation); blocked weight stays in cash with a warning; at a rebalance, limit-down blocks the sell and limit-up blocks the buy",
   "turnover": {
