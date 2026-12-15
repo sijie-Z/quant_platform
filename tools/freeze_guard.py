@@ -44,7 +44,7 @@ FROZEN = {
     "utils/exchange_calendar.py": "f9ac1b90b4ca4e3c",
     "utils/numba_accelerator.py": "8000a2cf969e598a",
     "tools/fetch_valuation.py": "a286f5449fba5bc7",
-    "docs/research/EVALUATION_SPEC_2026-11.md": "958e51f56e16ff7a",
+    "docs/research/EVALUATION_SPEC_2026-11.md": "dec82e658111bf00",
     "tools/forward_evaluation.py": "bde5a75a961db829",
     ".cache/baostock/industry_map.parquet": "5da906a2e4bca0c0",
     "docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json":
