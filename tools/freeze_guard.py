@@ -30,7 +30,7 @@ FREEZE_DATE = "2026-10-23"
 FROZEN = {
     "tools/daily_signal.py": "ee4773925b1a7d5f",
     "tools/paper_track.py": "e7573cc0fef5d826",
-    "tools/forward_update.py": "481aa19dba8eaf6e",
+    "tools/forward_update.py": "03a614432477fb3a",
     "tools/forward_realtime.py": "226bdcba5f0d2102",
     "tools/holdings_monitor.py": "b8eaa49a71f3ca80",
     "backtest/engine.py": "d937c3403d83c2fd",
@@ -44,8 +44,8 @@ FROZEN = {
     "utils/exchange_calendar.py": "f9ac1b90b4ca4e3c",
     "utils/numba_accelerator.py": "8000a2cf969e598a",
     "tools/fetch_valuation.py": "a286f5449fba5bc7",
-    "docs/research/EVALUATION_SPEC_2026-11.md": "555055b96352c46f",
-    "tools/forward_evaluation.py": "02883be224a6f4c3",
+    "docs/research/EVALUATION_SPEC_2026-11.md": "958e51f56e16ff7a",
+    "tools/forward_evaluation.py": "bde5a75a961db829",
     ".cache/baostock/industry_map.parquet": "5da906a2e4bca0c0",
     "docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json":
         "bdfb3e7c814aa3b7",

@@ -182,7 +182,11 @@ def rebuild():
         g = grp.set_index("date").sort_index()
         v = val[val["asset"] == code].set_index("date").sort_index()
         if not v.empty:
-            v = v[["pe_ttm", "pb_mrq"]].reindex(g.index, method="ffill")
+            # A partial vendor row (PB-only, PE missing) must not erase the
+            # previous valid PE: carry each column forward on the valuation
+            # calendar first, then map onto the price calendar.
+            v = v[["pe_ttm", "pb_mrq"]].ffill()
+            v = v.reindex(g.index, method="ffill")
             g = g.join(v, how="left")
         else:
             g["pe_ttm"] = float("nan")
@@ -529,6 +533,12 @@ def ensure_monthly_target(strategy, latest, st_file=None):
         out = tdir / f"target_{stamp}.json"
         overdue = as_of < latest
         if overdue:
+            reason = valuation_reason(as_of)
+            if reason:
+                raise RuntimeError(
+                    f"{strategy['name']} overdue month-end target {stamp} "
+                    f"blocked: {reason}"
+                )
             log(f"{strategy['name']} detected overdue month-end target "
                 f"{stamp}; dated-PIT catch-up required")
             target_st = current_st_codes(as_of)
@@ -604,36 +614,67 @@ def _generable_overdue(latest: pd.Timestamp) -> bool:
 
 
 VALUATION_MAX_VINTAGE_DAYS = 21
+VALUATION_MAX_FAILED_FRACTION = 0.05
 
 
-def valuation_vintage_days() -> int | None:
-    """Median age (days) of the newest vendor valuation observation."""
-    vintage_file = ROOT / ".scratch" / "valuation_baidu" / "vintage.json"
-    if vintage_file.is_file():
-        try:
-            payload = json.loads(vintage_file.read_text(encoding="utf-8"))
-            median = payload.get("median_vintage_days")
-            if isinstance(median, (int, float)) and median >= 0:
-                return int(median)
-        except (json.JSONDecodeError, OSError):
-            pass
-    # Fall back to reading the merged valuation store directly.
-    val = pd.read_parquet(VAL).reset_index()
+def valuation_vintage_days(as_of: pd.Timestamp | None = None) -> float | None:
+    """Median age (days) of the newest valuation observation on/before as_of.
+
+    Computed from the valuation store itself rather than the cached
+    vintage.json: a stale cache (or a refresh that died before writing the
+    file) must not make an old panel look fresh. ``as_of`` defaults to
+    today; the month-end gate passes the ledger date so overdue catch-up is
+    judged on the data the target would actually use.
+    """
+    anchor = (pd.Timestamp(as_of).normalize() if as_of is not None
+              else pd.Timestamp(dt.date.today()))
+    try:
+        val = pd.read_parquet(VAL).reset_index()
+    except (OSError, ValueError):
+        return None
+    if val.empty:
+        return None
     val["date"] = pd.to_datetime(val["date"])
-    latest_obs = val["date"].max().date()
-    return (dt.date.today() - latest_obs).days
+    val = val.loc[val["date"] <= anchor]
+    if val.empty:
+        return None
+    newest = val.groupby("asset")["date"].max()
+    return float((anchor - newest).dt.days.median())
+
+
+def valuation_refresh_failure(latest: pd.Timestamp) -> str | None:
+    """Today's valuation refresh reported too many failed assets."""
+    vintage_file = ROOT / ".scratch" / "valuation_baidu" / "vintage.json"
+    if not vintage_file.is_file():
+        return None
+    try:
+        payload = json.loads(vintage_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    refreshed = str(payload.get("refreshed_at") or "")[:10]
+    if refreshed != pd.Timestamp(latest).strftime("%Y-%m-%d"):
+        return None
+    assets = payload.get("assets") or 0
+    failed = payload.get("failed") or []
+    if assets and len(failed) > VALUATION_MAX_FAILED_FRACTION * assets:
+        return (f"valuation refresh failed for {len(failed)}/{assets} assets "
+                "on the month-end session; refusing to generate an EP target")
+    return None
 
 
 def valuation_reason(latest: pd.Timestamp) -> str | None:
     """Explain why stale valuations must block an EP month-end target."""
     if not is_month_end(latest):
         return None
-    vintage = valuation_vintage_days()
+    failure = valuation_refresh_failure(latest)
+    if failure:
+        return failure
+    vintage = valuation_vintage_days(latest)
     if vintage is None:
         return ("valuation vintage unknown on a month-end session; refusing "
                 "to generate an EP target from possibly stale PE/PB")
     if vintage > VALUATION_MAX_VINTAGE_DAYS:
-        return (f"median valuation vintage {vintage}d exceeds "
+        return (f"median valuation vintage {vintage:g}d exceeds "
                 f"{VALUATION_MAX_VINTAGE_DAYS}d on a month-end session; "
                 "refusing to generate an EP target")
     return None

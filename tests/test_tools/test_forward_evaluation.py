@@ -125,6 +125,8 @@ def test_b1_rejects_missing_pit_st_observation(evaluation, tmp_path, monkeypatch
         ]),
         "asset": ["000001", "000001", "000001", "000002", "000002", "000002"],
         "close": [100.0, 101.0, 102.0, 50.0, 51.0, 52.0],
+        "pct_chg": [None, 1.0, 0.99, None, 2.0, 1.96],
+        "volume": [1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0],
     }).to_parquet(merged)
     st_cache = tmp_path / "st.parquet"
     pd.DataFrame({
@@ -171,3 +173,32 @@ def test_attribution_diagnostic_permits_clear_alpha(evaluation):
     assert result["alpha_t_stat_hac"] >= 1.5
     assert result["beta_adjusted_cum_excess"] > 0
     assert result["alpha_claim_allowed"] is True
+
+
+def test_b1_excludes_suspended_names_from_cross_section(evaluation, tmp_path, monkeypatch):
+    # 000002 has no bar on the second session (suspended). It must be excluded
+    # from that day's cross-section, not counted as a padded 0% return.
+    merged = tmp_path / "merged.parquet"
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-10-26", "2026-10-26", "2026-10-27"]),
+        "asset": ["000001", "000002", "000001"],
+        "close": [100.0, 50.0, 101.0],
+        "pct_chg": [float("nan"), float("nan"), 1.0],
+        "volume": [1000.0, 1000.0, 1000.0],
+    }).to_parquet(merged)
+    st_cache = tmp_path / "st.parquet"
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-10-26", "2026-10-27"]),
+        "asset": ["000001", "000001"],
+        "is_st": [False, False],
+    }).to_parquet(st_cache)
+    monkeypatch.setattr(evaluation, "MERGED", merged)
+    monkeypatch.setattr(evaluation, "ST_CACHE", st_cache)
+    monkeypatch.setattr(evaluation, "st_panel", lambda start, end: pd.read_parquet(st_cache))
+    series = evaluation.b1_returns(pd.Timestamp("2026-10-26"), pd.Timestamp("2026-10-27"))
+    assert series.loc[pd.Timestamp("2026-10-27")] == pytest.approx(0.01)
+
+
+def test_decision_window_never_extends_past_the_pre_registered_date(evaluation):
+    assert evaluation.decision_window_end(pd.Timestamp("2027-05-06")) == pd.Timestamp("2027-04-30")
+    assert evaluation.decision_window_end(pd.Timestamp("2026-12-14")) == pd.Timestamp("2026-12-14")

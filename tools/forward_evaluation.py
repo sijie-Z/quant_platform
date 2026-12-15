@@ -149,12 +149,35 @@ def st_panel(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
 
 
 def b1_returns(start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
-    """ST-excluded equal-weight daily returns of the pooled universe."""
+    """ST-excluded equal-weight daily returns of the pooled universe.
+
+    Returns use the same usable-observation rule as the ledger benchmark
+    (B2): a name counts only on sessions where it actually traded (positive
+    close, finite pct_chg, positive volume). A suspended name has no
+    observation that day and is excluded from the cross-section. Before the
+    2026-12-15 fix this used ``closes.pct_change()`` whose default pad fill
+    turned a suspension into a 0% constituent and required a PIT ST row for
+    a day Baostock does not report.
+    """
     panel = pd.read_parquet(MERGED).reset_index()
     panel["date"] = pd.to_datetime(panel["date"])
-    closes = panel.pivot_table(index="date", columns="asset", values="close").sort_index()
-    closes = closes.loc[(closes.index >= start - pd.Timedelta(days=10)) & (closes.index <= end)]
-    returns = closes.pct_change()
+    panel = panel.loc[
+        (panel["date"] >= start - pd.Timedelta(days=10))
+        & (panel["date"] <= end)
+    ]
+    observed = (
+        panel["close"].notna() & (panel["close"] > 0)
+        & panel["pct_chg"].notna()
+        & panel["volume"].notna() & (panel["volume"] > 0)
+    )
+    frame = pd.DataFrame({
+        "date": panel["date"],
+        "asset": panel["asset"],
+        "ret": (panel["pct_chg"] / 100.0).where(observed),
+    })
+    returns = frame.pivot_table(
+        index="date", columns="asset", values="ret", aggfunc="first",
+    ).sort_index()
     returns = returns.loc[returns.index >= start]
     st = st_panel(start, end).pivot_table(index="date", columns="asset", values="is_st")
     st = st.reindex(index=returns.index, columns=returns.columns)
@@ -190,6 +213,11 @@ def align_b1_returns(b1: pd.Series, ledger_dates: pd.DatetimeIndex) -> pd.Series
     if len(aligned):
         aligned.iloc[0] = 0.0
     return aligned
+
+
+def decision_window_end(end: pd.Timestamp) -> pd.Timestamp:
+    """The adjudication window is frozen at the pre-registered date."""
+    return DECISION_DATE if end > DECISION_DATE else end
 
 
 def expected_sessions(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
@@ -265,10 +293,11 @@ def main() -> int:
         raise RuntimeError("both strategy nav.csv files are required")
     if len(set(end_candidates)) != 1:
         raise RuntimeError(f"strategy ledgers do not share a common end date: {end_candidates}")
-    end = end_candidates[0]
+    end = decision_window_end(end_candidates[0])
     expected = expected_sessions(START, end)
     for name, path in STRATEGIES.items():
         actual = load_nav(path).index
+        actual = actual[actual <= end]
         if not actual.equals(expected):
             missing = expected.difference(actual)
             unexpected = actual.difference(expected)
@@ -293,6 +322,7 @@ def main() -> int:
               "strategies": {}}
     for name, path in STRATEGIES.items():
         nav = load_nav(path)
+        nav = nav.loc[nav.index <= end]
         if nav.empty or nav.index.max() != end:
             raise RuntimeError(f"{name} nav.csv does not cover the common end date {end.date()}")
         metrics_result = metrics(nav["nav"])

@@ -940,7 +940,7 @@ def test_month_end_valuation_gate_blocks_target_but_keeps_st_and_ledger(
     monkeypatch.setattr(forward_update, "current_st_codes",
                         lambda _latest: tmp_path / "st.txt")
     monkeypatch.setattr(
-        forward_update, "valuation_vintage_days", lambda: 30,
+        forward_update, "valuation_vintage_days", lambda *_args: 30,
     )
     commands = []
 
@@ -981,7 +981,7 @@ def test_month_end_valuation_gate_passes_on_fresh_vintage(
     monkeypatch.setattr(forward_update, "is_month_end", lambda _latest: True)
     monkeypatch.setattr(forward_update, "current_st_codes",
                         lambda _latest: tmp_path / "st.txt")
-    monkeypatch.setattr(forward_update, "valuation_vintage_days", lambda: 2)
+    monkeypatch.setattr(forward_update, "valuation_vintage_days", lambda *_args: 2)
     commands = []
 
     def signal_success(cmd, **kwargs):
@@ -1003,3 +1003,72 @@ def test_month_end_valuation_gate_passes_on_fresh_vintage(
     as_ofs = [cmd[cmd.index("--as-of") + 1] for cmd in commands]
     assert as_ofs == ["2026-10-30", "2026-11-30"]
     assert tracked == ["turnover"]
+
+
+def test_valuation_vintage_days_is_computed_from_the_store(forward_update, tmp_path, monkeypatch):
+    val = tmp_path / "valuation_wide.parquet"
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-12-01", "2026-12-08", "2026-12-10"]),
+        "asset": ["000001", "000001", "000002"],
+        "pe_ttm": [10.0, 11.0, 12.0],
+        "pb_mrq": [1.0, 1.0, 1.0],
+    }).to_parquet(val)
+    monkeypatch.setattr(forward_update, "VAL", val)
+    # as_of 2026-12-15: 000001 newest 12-08 (7d), 000002 newest 12-10 (5d) -> median 6
+    assert forward_update.valuation_vintage_days(pd.Timestamp("2026-12-15")) == pytest.approx(6.0)
+
+
+def test_overdue_catchup_is_blocked_by_a_stale_valuation_gate(
+    forward_update, tmp_path, monkeypatch, capsys,
+):
+    root = _st_test_root(forward_update, tmp_path, monkeypatch)
+    strategy = _strategy_with_target(tmp_path, "2026-10-23")
+    snapshot_dir = root / ".scratch" / "orchestrate"
+    snapshot_dir.mkdir(parents=True)
+    (snapshot_dir / "st_codes_20261030.txt").write_text("000001\n", encoding="utf-8")
+    monkeypatch.setattr(forward_update, "STRATEGIES", [strategy])
+    monkeypatch.setattr(sys, "argv", ["forward_update.py", "--skip-refetch"])
+    monkeypatch.setattr(forward_update, "rebuild", lambda: _merged("2026-11-02"))
+    monkeypatch.setattr(
+        forward_update, "is_month_end",
+        lambda latest: pd.Timestamp(latest).normalize() == pd.Timestamp("2026-10-30"),
+    )
+    monkeypatch.setattr(forward_update, "valuation_vintage_days", lambda *_args: 30)
+    commands = []
+    monkeypatch.setattr(
+        forward_update.subprocess, "run",
+        lambda cmd, **kwargs: commands.append(cmd),
+    )
+    tracked = []
+    monkeypatch.setattr(
+        forward_update, "track",
+        lambda strategy: tracked.append(strategy["name"]) or 0,
+    )
+    assert forward_update.main() == 1
+    assert commands == [], "a stale-valuation overdue target must not be generated"
+    assert tracked == ["turnover"]
+    assert "blocked" in capsys.readouterr().out
+
+
+def test_rebuild_carries_pe_across_a_partial_vendor_row(forward_update, tmp_path, monkeypatch):
+    stocks = tmp_path / "stocks"
+    stocks.mkdir()
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-12-01", "2026-12-02"]),
+        "asset": ["000001", "000001"],
+        "open": [10.0, 10.0], "high": [10.0, 10.0], "low": [10.0, 10.0],
+        "close": [10.0, 10.0], "volume": [100.0, 100.0], "amount": [1000.0, 1000.0],
+        "turnover": [1.0, 1.0], "pct_chg": [0.0, 0.0],
+    }).to_parquet(stocks / "000001.parquet")
+    val = tmp_path / "val.parquet"
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-11-30", "2026-12-01"]),
+        "asset": ["000001", "000001"],
+        "pe_ttm": [14.0, float("nan")],   # partial row: PB only
+        "pb_mrq": [1.5, 1.6],
+    }).to_parquet(val)
+    monkeypatch.setattr(forward_update, "STOCKS", stocks)
+    monkeypatch.setattr(forward_update, "VAL", val)
+    monkeypatch.setattr(forward_update, "MERGED", tmp_path / "merged.parquet")
+    out = forward_update.rebuild()
+    assert out.loc[(pd.Timestamp("2026-12-01"), "000001"), "pe_ttm"] == pytest.approx(14.0)
