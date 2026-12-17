@@ -1,0 +1,372 @@
+{
+  "annualization_periods_per_year": 252,
+  "benchmark": {
+    "annualized_return": -0.3869927799528037,
+    "annualized_volatility": 0.368463449730868,
+    "definition": "equal-weight daily-rebalanced mean of the cached universe's pct_chg close-to-close returns over the same window; stale observations are excluded from that session",
+    "max_drawdown": -0.15832420584087437,
+    "sharpe_ratio": -1.1317073111522524,
+    "total_return": -0.07294015598849957
+  },
+  "benchmark_definition": "equal-weight daily-rebalanced mean of the cached universe's pct_chg close-to-close returns over the same window; stale observations are excluded from that session",
+  "book": {
+    "as_of": "2026-12-17",
+    "cash": 0.0,
+    "positions": [
+      {
+        "code": "000025",
+        "reference_price": 13.060768891566056,
+        "shares": 346.06924114542517,
+        "value": 4519.93037908004
+      },
+      {
+        "code": "000543",
+        "reference_price": 7.5269006533219525,
+        "shares": 9249.44196813268,
+        "value": 69619.63079280136
+      },
+      {
+        "code": "000631",
+        "reference_price": 2.5522417331098546,
+        "shares": 19748.47945900951,
+        "value": 50402.8934407468
+      },
+      {
+        "code": "000726",
+        "reference_price": 6.102296088486214,
+        "shares": 3671.5392845231286,
+        "value": 22404.81981466896
+      },
+      {
+        "code": "000755",
+        "reference_price": 4.699937067506601,
+        "shares": 20769.816070519595,
+        "value": 97616.82843512933
+      },
+      {
+        "code": "000801",
+        "reference_price": 9.961855052833839,
+        "shares": 1243.2400546656884,
+        "value": 12384.977220456805
+      },
+      {
+        "code": "000883",
+        "reference_price": 4.466810920320214,
+        "shares": 21718.075401414648,
+        "value": 97010.53637137677
+      },
+      {
+        "code": "000948",
+        "reference_price": 13.918348533134507,
+        "shares": 2737.8175404865165,
+        "value": 38105.89874862043
+      },
+      {
+        "code": "001256",
+        "reference_price": 17.753793190842273,
+        "shares": 1091.3870307098405,
+        "value": 19376.25963438993
+      },
+      {
+        "code": "002262",
+        "reference_price": 23.446027020726106,
+        "shares": 4209.895485573845,
+        "value": 98705.3233091972
+      },
+      {
+        "code": "002310",
+        "reference_price": 2.1003103790741897,
+        "shares": 7338.056867313814,
+        "value": 15412.197000655839
+      },
+      {
+        "code": "002508",
+        "reference_price": 15.516948028657055,
+        "shares": 6352.480041259643,
+        "value": 98571.10265330711
+      },
+      {
+        "code": "002698",
+        "reference_price": 10.420870908955271,
+        "shares": 5024.273024070996,
+        "value": 52357.30059519017
+      },
+      {
+        "code": "002920",
+        "reference_price": 80.73434345239683,
+        "shares": 168.58613836847823,
+        "value": 13610.691196354015
+      },
+      {
+        "code": "002937",
+        "reference_price": 18.336780399659865,
+        "shares": 487.2670266749432,
+        "value": 8934.90846413364
+      },
+      {
+        "code": "002986",
+        "reference_price": 8.79078638261178,
+        "shares": 9491.640065285756,
+        "value": 83438.9802345664
+      },
+      {
+        "code": "003018",
+        "reference_price": 28.209945704411258,
+        "shares": 390.0924489345253,
+        "value": 11004.48680414378
+      },
+      {
+        "code": "003035",
+        "reference_price": 4.76281602952994,
+        "shares": 14809.493419273698,
+        "value": 70534.89264653494
+      },
+      {
+        "code": "300559",
+        "reference_price": 10.391703761080645,
+        "shares": 3261.341371784216,
+        "value": 33890.89339933795
+      },
+      {
+        "code": "300636",
+        "reference_price": 6.251522494010292,
+        "shares": 16181.682394034684,
+        "value": 101160.15147723813
+      },
+      {
+        "code": "300888",
+        "reference_price": 29.5185823165865,
+        "shares": 3440.837808048746,
+        "value": 101568.65407490997
+      },
+      {
+        "code": "300999",
+        "reference_price": 24.81767998341576,
+        "shares": 1455.8771436568027,
+        "value": 36131.493046443946
+      },
+      {
+        "code": "600248",
+        "reference_price": 2.2430088862782713,
+        "shares": 8546.901115979852,
+        "value": 19170.77515328448
+      },
+      {
+        "code": "600388",
+        "reference_price": 15.727648079620828,
+        "shares": 5880.5491845319875,
+        "value": 92487.20808922034
+      },
+      {
+        "code": "600436",
+        "reference_price": 137.2200014821216,
+        "shares": 755.90853881295,
+        "value": 103725.77081626139
+      },
+      {
+        "code": "600579",
+        "reference_price": 6.328562823965482,
+        "shares": 7363.40617291227,
+        "value": 46599.77856365054
+      },
+      {
+        "code": "600817",
+        "reference_price": 8.281430504945341,
+        "shares": 11951.45596651371,
+        "value": 98975.15201959763
+      },
+      {
+        "code": "600872",
+        "reference_price": 20.309887952898237,
+        "shares": 5080.088987931548,
+        "value": 103176.03813564194
+      },
+      {
+        "code": "600888",
+        "reference_price": 8.232576933591648,
+        "shares": 193.7510966002817,
+        "value": 1595.0708087295664
+      },
+      {
+        "code": "601058",
+        "reference_price": 12.845538885485825,
+        "shares": 7837.143331089838,
+        "value": 100672.32941064042
+      },
+      {
+        "code": "601100",
+        "reference_price": 114.48396666876005,
+        "shares": 983.5334196087343,
+        "value": 112598.80722809792
+      },
+      {
+        "code": "601727",
+        "reference_price": 6.152023173156761,
+        "shares": 548.3257939687111,
+        "value": 3373.3129909350905
+      },
+      {
+        "code": "603060",
+        "reference_price": 4.371543914403742,
+        "shares": 8812.917306476133,
+        "value": 38526.05501926915
+      },
+      {
+        "code": "603205",
+        "reference_price": 19.50371964836173,
+        "shares": 106.39409974437231,
+        "value": 2075.080693654072
+      },
+      {
+        "code": "603237",
+        "reference_price": 13.478578554288333,
+        "shares": 534.4980300527463,
+        "value": 7204.2736851783075
+      },
+      {
+        "code": "603380",
+        "reference_price": 25.047279856871672,
+        "shares": 345.0495355986695,
+        "value": 8642.55228262348
+      },
+      {
+        "code": "603580",
+        "reference_price": 57.81240249980223,
+        "shares": 103.716697691967,
+        "value": 5996.1114729183055
+      },
+      {
+        "code": "603605",
+        "reference_price": 50.23165903148977,
+        "shares": 29.98315768721772,
+        "value": 1506.103753631712
+      },
+      {
+        "code": "603726",
+        "reference_price": 20.63693442818041,
+        "shares": 4502.863615497581,
+        "value": 92925.30117206296
+      },
+      {
+        "code": "603861",
+        "reference_price": 10.190083618032826,
+        "shares": 1379.237006861597,
+        "value": 14054.540429004986
+      }
+    ],
+    "positions_value": 1990067.1114636858
+  },
+  "cache_last_date": "2026-12-17",
+  "capital": 2000000.0,
+  "cost_mode": "impact",
+  "costs": {
+    "pct_of_capital": 0.0011515275475,
+    "total_cny": 2303.055095
+  },
+  "disclaimer": "paper tracking only; style-tilt demo, not validated alpha",
+  "first_ledger_date": "2026-10-26",
+  "last_ledger_date": "2026-12-17",
+  "max_stale_sessions": 20,
+  "mode": "rolling",
+  "n_pending_targets": 0,
+  "n_rebalances": 3,
+  "n_sessions": 39,
+  "n_targets": 3,
+  "pending_targets": [],
+  "raw_price_mode": "amount_over_volume",
+  "rebalances": [
+    {
+      "as_of": "2026-10-23",
+      "blocked_buys": [
+        "600094"
+      ],
+      "blocked_sells": [],
+      "buy_cny": 1990940.0584,
+      "buy_scale": 1.0,
+      "costs_cny": 1671.6041861679194,
+      "execution_date": "2026-10-26",
+      "n_buys": 32,
+      "n_sells": 0,
+      "sell_cny": 0.0,
+      "turnover": 0.49773501459999997
+    },
+    {
+      "as_of": "2026-10-30",
+      "blocked_buys": [],
+      "blocked_sells": [],
+      "buy_cny": 49794.56951407556,
+      "buy_scale": 0.9957697130638522,
+      "costs_cny": 212.909034833261,
+      "execution_date": "2026-11-02",
+      "n_buys": 21,
+      "n_sells": 14,
+      "sell_cny": 42619.14113315413,
+      "turnover": 0.023426807210479548
+    },
+    {
+      "as_of": "2026-11-30",
+      "blocked_buys": [],
+      "blocked_sells": [],
+      "buy_cny": 170439.48492786524,
+      "buy_scale": 0.9975929404252505,
+      "costs_cny": 418.5418740807449,
+      "execution_date": "2026-12-01",
+      "n_buys": 25,
+      "n_sells": 20,
+      "sell_cny": 170858.02680016795,
+      "turnover": 0.08757529108131173
+    }
+  ],
+  "return_basis": "pct_chg/100 (Baostock ex-rights preclose); raw price = amount/volume (CNY VWAP proxy, volume > 0) is used only for volume x price cost conversion and the stale liquidation reference",
+  "risk_free_rate": 0.03,
+  "roll_ledger_version": 1,
+  "since_inception": {
+    "annualized_return": -0.031658848865662614,
+    "annualized_volatility": 0.21056457421395106,
+    "final_nav": 1990067.111464,
+    "max_drawdown": -0.08793444721097254,
+    "max_drawdown_peak": "2026-11-11",
+    "max_drawdown_trough": "2026-11-26",
+    "n_stale_days": 1,
+    "sharpe_ratio": -0.2928263175125181,
+    "total_return": -0.00496644426799997
+  },
+  "stale_policy": "a session is stale when the raw price amount/volume, pct_chg or volume is missing/invalid or the volume is zero; hold at the last valid raw price (return 0, flagged stale); when the price returns the resume-day pct_chg carries the gap return; after max_stale_sessions consecutive stale sessions, liquidate at the last valid raw price with no extra trade cost (no tradable price exists) and hold the proceeds as cash",
+  "target_files": [
+    "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json",
+    "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-10-30.json",
+    "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-11-30.json"
+  ],
+  "target_identities": [
+    {
+      "as_of": "2026-10-23",
+      "file": "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json",
+      "sha256": "738fca0071edbc99bb62a1ad615e016172f9d75d667922c6a437ca6a6fbaf122"
+    },
+    {
+      "as_of": "2026-10-30",
+      "file": "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-10-30.json",
+      "sha256": "685aea655f8172ca61170f54ef534a79548b38a1815a5bd11d649eab7156fe75"
+    },
+    {
+      "as_of": "2026-11-30",
+      "file": "D:/Desktop/面试机试人才测评/lianghua/quant_platform/docs/research/paper_track/forward_targets/turnover/target_2026-11-30.json",
+      "sha256": "80a4a7ee277f0cf16650101030d0c4a2e67691317a7d76aa35cc24a2f56172f9"
+    }
+  ],
+  "targets_sha256": "ee13b620a4ff7b25fddfacc0878c25982b2bcb2201a31da17368cf1f005bd38c",
+  "tracking": {
+    "difference": 0.0679737117204996,
+    "tracking_error": 0.20736841900601805
+  },
+  "tradable_gate": "execution buys require raw price amount/volume > 0, finite pct_chg, volume > 0 (R9 tradable_mask) and pct_chg <= 9.8% (R19a limit-up approximation); blocked weight stays in cash with a warning; at a rebalance, limit-down blocks the sell and limit-up blocks the buy",
+  "turnover": {
+    "definition": "realised one-sided turnover = 0.5 * (buys + sells) / pre-cost portfolio value, per executed rebalance",
+    "mean_per_rebalance": 0.20291237096393044,
+    "total": 0.6087371128917912
+  },
+  "volatility_basis": "rolling(20, min_periods=5).std() of pct_chg/100 through the execution close, masking suspension and resume-day gap returns as data/pipeline.py does; short histories fall back to 2% daily",
+  "warnings": [
+    "2026-10-26: rebalance buy of 600094 closed limit-up on the rebalance date (pct_chg 9.9939% > 9.8%); the buy is blocked; its weight stays in cash"
+  ]
+}
