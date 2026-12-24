@@ -1885,6 +1885,11 @@ class QMTBroker(BrokerInterface):
                 )
                 if tracked is not None and tracked is not order:
                     order = tracked
+                elif tracked is order and order.broker_order_id:
+                    # Pre-registered order was already updated in place by a
+                    # concurrent resync/callback with a real broker_order_id;
+                    # do not downgrade its recovered status back to PENDING.
+                    pass
                 else:
                     order.status = (
                         OrderStatus.PENDING if submission_started
@@ -2330,7 +2335,11 @@ class QMTBroker(BrokerInterface):
         traded_price = float(getattr(xt_order, "traded_price", 0) or 0)
 
         event_payload = None
-        with self._resync_lock:
+        lock = getattr(self, "_resync_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._resync_lock = lock
+        with lock:
             for order in self._orders:
                 if str(order.broker_order_id) == broker_order_id:
                     if order.status in self._TERMINAL_STATUSES:
