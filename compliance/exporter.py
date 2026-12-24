@@ -42,6 +42,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from quant_core.sanitize import sanitize_cell as _sanitize_cell
 from quant_platform.core.audit import AuditAction, AuditLog
 from quant_platform.core.context import TenantContext
 from quant_platform.core.store import EXCHANGE_TZ
@@ -53,15 +54,6 @@ logger = get_logger(__name__)
 #: the old code silently wrote CSV for every unknown string and echoed the
 #: requested name back in ExportResult.
 EXPORT_FORMATS = frozenset({"csv", "xlsx"})
-
-#: Characters that make spreadsheet software treat a cell as a formula
-#: (CWE-1236). Tab and carriage return also start a dangerous cell.
-_DANGEROUS_PREFIXES = frozenset("=+-@\t\r")
-
-#: Control characters openpyxl refuses to write anywhere in a cell
-#: (IllegalCharacterError). They are removed, not escaped, since they carry
-#: no meaning in a compliance record.
-_ILLEGAL_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -104,28 +96,6 @@ ORDER_FIELDS = [
     ("created_at", "创建时间", "Created At"),
     ("updated_at", "更新时间", "Updated At"),
 ]
-
-
-def _sanitize_cell(value: Any) -> Any:
-    """Neutralize spreadsheet formula injection (CWE-1236).
-
-    A leading ``=``, ``+``, ``-``, ``@``, tab or carriage return can turn an
-    attacker-controlled cell into a formula that Excel/LibreOffice evaluates
-    on open. Prefixing the value with an apostrophe keeps it text; numbers
-    are left untouched so they stay numeric. XML-illegal control characters
-    are removed first (openpyxl rejects them anywhere in a cell), and a
-    dangerous character exposed by that removal is still neutralized. The
-    same cell transformation is applied to CSV and XLSX output, so both
-    formats carry identical payloads.
-    """
-    if not isinstance(value, str) or not value:
-        return value
-    text = _ILLEGAL_XML_CHARS.sub("", value)
-    if not text:
-        return ""
-    if text[0] in _DANGEROUS_PREFIXES or ord(text[0]) < 0x20:
-        return "'" + text
-    return text
 
 
 def _safe_filename_token(value: str) -> str:
