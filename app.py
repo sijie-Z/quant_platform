@@ -193,12 +193,17 @@ def _host_name(value: str) -> str:
     return (value.rsplit(":", 1)[0] if ":" in value else value).lower()
 
 
+#: Peers that count as the local machine for token-less loopback access.
+_LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
 def _host_is_loopback(value: str) -> bool:
     """Whether a Host header names the local machine.
 
     DNS rebinding connects to 127.0.0.1 from a page whose Host/Origin is an
-    attacker domain, so the token-less loopback bypass must also require a
-    loopback Host name (or an explicit QUANT_ALLOWED_HOSTS entry).
+    attacker domain, so token-less mode requires both a loopback peer and a
+    loopback Host name. ``QUANT_ALLOWED_HOSTS`` never relaxes this check:
+    without ``QUANT_API_TOKEN`` every host check is loopback-only.
     """
     host = _host_name(value)
     if host in {"localhost", "127.0.0.1", "::1", "testserver"}:
@@ -311,6 +316,40 @@ def _allowed_origins() -> set[tuple[str, str, int]]:
     return allowed
 
 
+#: Local Vite dev-server origins, always allowed by CORS.
+_DEFAULT_CORS_ORIGINS = frozenset({
+    ("http", "localhost", 5173),
+    ("http", "127.0.0.1", 5173),
+})
+
+
+def _serialize_origin(origin: tuple[str, str, int]) -> str:
+    """Canonical ``scheme://host[:port]`` string for a normalized origin.
+
+    Matches how browsers serialize the ``Origin`` header (lowercase scheme
+    and host, default port omitted, IPv6 literals bracketed), so the exact
+    string match performed by ``CORSMiddleware`` agrees with the normalized
+    ``(scheme, host, port)`` tuples produced by ``_parse_origin``.
+    """
+    scheme, host, port = origin
+    if ":" in host:
+        host = f"[{host}]"
+    if port == _DEFAULT_PORTS[scheme]:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def _cors_allow_origins() -> list[str]:
+    """CORS allowlist: local dev defaults plus ``QUANT_ALLOWED_ORIGINS``.
+
+    Reuses ``_allowed_origins()`` so entries are validated and normalized
+    exactly like the CSRF Origin guard (case-insensitive, default ports
+    folded, malformed/wildcard entries ignored).
+    """
+    origins = set(_DEFAULT_CORS_ORIGINS) | _allowed_origins()
+    return sorted(_serialize_origin(origin) for origin in origins)
+
+
 def _origin_values(scope) -> list[str]:
     """All ``Origin`` header values, preserving duplicates for rejection."""
     return [
@@ -391,13 +430,11 @@ def _quick_authorized(scope) -> bool:
         )
     peer = (scope.get("client") or ("", 0))[0]
     host = _scope_host(scope)
-    host_ok = _host_is_loopback(host) or (
-        bool(os.environ.get("QUANT_ALLOWED_HOSTS", "").strip())
-        and _host_is_allowed(host)
-    )
-    return (
-        peer in ("127.0.0.1", "::1", "localhost", "testclient") and host_ok
-    )
+    # Token-less mode: peer AND Host must both be loopback. The
+    # QUANT_ALLOWED_HOSTS allowlist is operator configuration for a
+    # token-protected (reverse-proxy) deployment and must not widen the
+    # loopback-only gate when no token is configured.
+    return peer in _LOOPBACK_PEERS and _host_is_loopback(host)
 
 
 def _normalized_route_path(scope) -> str | None:
@@ -457,15 +494,18 @@ class RequestGuardMiddleware:
             # The local dashboard loads several research panels per view and
             # a couple of reloads could exhaust a 20-token bucket. Loopback
             # clients with a loopback Host are the trusted local UI (remote
-            # clients and DNS-rebound hosts are not exempt).
+            # clients and DNS-rebound hosts are not exempt). Without a token
+            # QUANT_ALLOWED_HOSTS never widens this exemption; with a token
+            # an explicitly allowlisted host may be used behind the proxy.
             peer = (scope.get("client") or ("", 0))[0]
             host = _scope_host(scope)
-            if peer in ("127.0.0.1", "::1", "localhost", "testclient") and (
-                _host_is_loopback(host)
-                or (
-                    os.environ.get("QUANT_ALLOWED_HOSTS", "").strip()
-                    and _host_is_allowed(host)
-                )
+            allowlisted_proxy_host = (
+                bool(os.environ.get("QUANT_API_TOKEN", ""))
+                and bool(os.environ.get("QUANT_ALLOWED_HOSTS", "").strip())
+                and _host_is_allowed(host)
+            )
+            if peer in _LOOPBACK_PEERS and (
+                _host_is_loopback(host) or allowlisted_proxy_host
             ):
                 return False, 0.0
         if not applies:
@@ -499,9 +539,22 @@ class RequestGuardMiddleware:
         host_allowlist_configured = bool(
             os.environ.get("QUANT_ALLOWED_HOSTS", "").strip()
         )
-        if (not host and host_allowlist_configured) or (
-            host and (not _valid_host_header(host) or not _host_is_allowed(host))
-        ):
+        if os.environ.get("QUANT_API_TOKEN", ""):
+            # Token-protected deployment: any syntactically valid Host is
+            # accepted unless the operator configured QUANT_ALLOWED_HOSTS.
+            if host:
+                host_ok = _valid_host_header(host) and _host_is_allowed(host)
+            else:
+                host_ok = not host_allowlist_configured
+        else:
+            # Token-less mode is loopback-only: QUANT_ALLOWED_HOSTS must not
+            # relax the Host check, so only a loopback Host is accepted.
+            host_ok = (
+                bool(host)
+                and _valid_host_header(host)
+                and _host_is_loopback(host)
+            )
+        if not host_ok:
             if scope_type == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
@@ -716,20 +769,20 @@ class APITokenMiddleware(BaseHTTPMiddleware):
             else:
                 peer = request.client.host if request.client else ""
                 host_header = _scope_host(request.scope)
-                host_ok = _host_is_loopback(host_header)
-                if (
-                    not host_ok
-                    and os.environ.get("QUANT_ALLOWED_HOSTS", "").strip()
-                ):
-                    host_ok = _host_is_allowed(host_header)
-                if peer not in self.LOOPBACK_HOSTS or not host_ok:
+                # Token-less access is loopback-only for BOTH ends.
+                # QUANT_ALLOWED_HOSTS cannot relax this: it is only meaningful
+                # alongside a token, and honouring it here let a deployment
+                # that set the allowlist for future reverse-proxy use expose
+                # every API route to non-loopback Hosts without a token.
+                if peer not in self.LOOPBACK_HOSTS or not _host_is_loopback(host_header):
                     return JSONResponse(
                         status_code=403,
                         content={
                             "detail": (
                                 "No QUANT_API_TOKEN configured: all API routes "
                                 "are loopback-only (and the Host must be a "
-                                "loopback name). Set the token to allow "
+                                "loopback name; QUANT_ALLOWED_HOSTS is ignored "
+                                "without a token). Set the token to allow "
                                 "remote access."
                             )
                         },
@@ -861,10 +914,12 @@ def create_app(serve_frontend: bool = True) -> FastAPI:
             content={"detail": _json_safe(exc.errors())},
         )
 
-    # CORS for frontend dev server
+    # CORS for the frontend dev server plus operator-configured origins
+    # (QUANT_ALLOWED_ORIGINS, normalized through the same parser as the
+    # Origin/CSRF guard so case and default ports compare correctly).
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=_cors_allow_origins(),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
