@@ -269,11 +269,13 @@ class BreakoutIgnitionFactor(BaseFactor):
     Signals stocks experiencing an abnormal price move accompanied by
     abnormal volume — classic breakout pattern.
 
-    The factor is 1 (ignition detected) when:
-    1. Return z-score over past N days > threshold (return shock)
+    The factor is +1 (upside ignition) or -1 (downside ignition) when:
+    1. Return z-score over past N days exceeds the threshold in either
+       direction (return shock; the sign keeps the move's direction)
     2. Recent volume / average volume > threshold (volume shock)
 
-    This is a composite signal factor, not a rankable continuous factor.
+    It is 0.0 when the history is available and no ignition occurs, and NaN
+    while the return/volume windows are still warming up.
     """
 
     category = FactorCategory.TECHNICAL
@@ -338,9 +340,14 @@ class BreakoutIgnitionFactor(BaseFactor):
         vol_ratio = vol_short_ma / vol_long_ma.replace(0, np.nan)
         vol_shock = vol_ratio >= self._vol_ratio
 
-        # Composite: both conditions must hold
-        ignition = (ret_shock & vol_shock).astype(float)
-        return ignition
+        # Composite: both conditions must hold. Keep the sign of the return
+        # shock so an upside breakout (+1) is distinguishable from a crash
+        # (-1) -- `abs(ret_z)` used to score both as +1.0. Before either
+        # window has produced a value the shock status is unknown, so keep
+        # NaN rather than reporting 0.0 ("no ignition").
+        valid = ret_z.notna() & vol_ratio.notna()
+        ignition = np.sign(ret_z) * (ret_shock & vol_shock).astype(float)
+        return ignition.where(valid)
 
 
 # ---------------------------------------------------------------------------
@@ -708,8 +715,22 @@ class PureVolatilityFactor(BaseFactor):
                 x = row_turn[common].values
                 if np.std(x) < 1e-10:
                     continue
-                beta = np.cov(y, x)[0, 1] / np.var(x)
-                resid = y - beta * x
+                # Cross-sectional OLS *with an intercept*:
+                #     y = alpha + beta * x + resid
+                # Demeaning both legs absorbs alpha = ybar - beta * xbar, so
+                # resid = yc - beta * xc is orthogonal to x and has zero
+                # mean. The old `y - beta * x` omitted the intercept and
+                # divided np.cov (ddof=1) by np.var (ddof=0), overstating
+                # beta by n/(n-1); use the same ddof for both moments.
+                yc = y - y.mean()
+                xc = x - x.mean()
+                n = len(common)
+                var_x = np.dot(xc, xc) / (n - 1)
+                if not np.isfinite(var_x) or var_x <= 0.0:
+                    continue
+                cov_xy = np.dot(xc, yc) / (n - 1)
+                beta = cov_xy / var_x
+                resid = yc - beta * xc
                 result.loc[date, common] = resid
 
             ivol = result
@@ -788,9 +809,13 @@ class MultiTimeframeResonanceFactor(BaseFactor):
     High resonance = daily, weekly, and monthly trends all point same direction.
     Low resonance = timeframes conflict, choppy price action expected.
 
-    Score [0, 1]:
-      1.0 = perfect alignment (all 3 timeframes bullish or bearish)
-      0.0 = complete conflict (daily and monthly opposite)
+    Score in [-1, 1]: the sign is the direction of the alignment (bullish
+    positive, bearish negative); magnitude is the agreement strength:
+      +1.0 / -1.0 = all 3 timeframes aligned (bullish / bearish)
+      +0.7 / -0.7 = 2 timeframes aligned, 1 flat
+      +0.3 / -0.3 = net 1 timeframe aligned
+       0.0        = complete conflict
+    Values are NaN while the moving-average slopes are still warming up.
     """
     category = FactorCategory.TECHNICAL
 
@@ -815,30 +840,37 @@ class MultiTimeframeResonanceFactor(BaseFactor):
         monthly_ma = prices.rolling(120).mean()
         monthly_slope = (monthly_ma - monthly_ma.shift(30)) / monthly_ma.shift(30).replace(0, float("nan"))
 
-        # Direction: 1 = bullish, -1 = bearish, 0 = flat
+        # Direction: 1 = bullish, -1 = bearish, 0 = flat. A slope that is
+        # still NaN (window warming up, or a missing price) stays NaN instead
+        # of being silently treated as a flat 0 direction.
         def _direction(slope: pd.DataFrame) -> pd.DataFrame:
-            d = pd.DataFrame(0.0, index=slope.index, columns=slope.columns)
+            d = pd.DataFrame(np.nan, index=slope.index, columns=slope.columns)
             d[slope > 0.001] = 1.0
             d[slope < -0.001] = -1.0
+            d[slope.notna() & (slope.abs() <= 0.001)] = 0.0
             return d
 
         d_dir = _direction(daily_slope)
         w_dir = _direction(weekly_slope)
         m_dir = _direction(monthly_slope)
 
-        # Resonance: how many timeframes agree
+        # Resonance: how many timeframes agree. NaN propagates from any
+        # undefined slope, so the warm-up stays NaN.
         agreement = d_dir + w_dir + m_dir
 
-        # Map to [0, 1] score
-        # 3 or -3 = all agree = 1.0
-        # 1 or -1 = 2 agree, 1 flat = 0.7
+        # Map the agreement magnitude to [0, 1], then apply its direction
+        # sign so an all-bearish alignment is negative instead of sharing
+        # the +1.0 assigned to an all-bullish one:
+        # ±3 = all agree = ±1.0
+        # ±2 = 2 agree, 1 flat = ±0.7
+        # ±1 = net 1 agree = ±0.3
         # 0 = conflict = 0.0
-        score = pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
-        score[agreement.abs() >= 3] = 1.0
-        score[agreement.abs() == 2] = 0.7
-        score[agreement.abs() == 1] = 0.3
+        magnitude = pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
+        magnitude[agreement.abs() >= 3] = 1.0
+        magnitude[agreement.abs() == 2] = 0.7
+        magnitude[agreement.abs() == 1] = 0.3
 
-        return score
+        return np.sign(agreement) * magnitude
 
 def register_all():
     registry = get_registry()

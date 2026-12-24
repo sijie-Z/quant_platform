@@ -50,6 +50,34 @@ logger = get_logger(__name__)
 FactorSelector = Callable[[dict, dict[str, pd.DataFrame], pd.DataFrame], Sequence[str]]
 
 
+def _slice_financials(financials, prices: pd.DataFrame, full_sl: slice):
+    """Restrict ``financials`` to the fold's full backtest date window.
+
+    A wide (date x asset) panel -- or the ``financials.unstack("asset")``
+    frame with ``(field, asset)`` columns -- is indexed by date, so the
+    positional slice ``full_sl`` selects the window directly.
+
+    A long table with a ``(date, asset)`` MultiIndex has one row per
+    (date, asset) pair, not one row per date: applying ``.iloc[full_sl]``
+    to it would keep the first N *rows* (part of a single date's
+    cross-section) and drop the rest of the window.  Slice those rows on
+    the date level with a closed range -- ``start <= date <= end`` --
+    where the bounds are the first and last dates of the same window.
+    """
+    if financials is None or not isinstance(financials, pd.DataFrame):
+        return financials
+    if not isinstance(financials.index, pd.MultiIndex):
+        return financials.iloc[full_sl]
+
+    names = list(financials.index.names)
+    date_level = names.index("date") if "date" in names else 0
+    dates = financials.index.get_level_values(date_level)
+    if not pd.api.types.is_datetime64_any_dtype(dates):
+        dates = pd.to_datetime(dates, errors="coerce")
+    start = prices.index[full_sl.start]
+    end = prices.index[full_sl.stop - 1]
+    return financials.loc[(dates >= start) & (dates <= end)]
+
 
 class WalkForwardValidator:
     """Walk-forward validation for backtesting strategies.
@@ -349,6 +377,7 @@ class WalkForwardValidator:
                 full_sl = slice(max(0, train_sl.start - 252), test_sl.stop)
                 full_prices = prices.iloc[full_sl]
                 full_returns = returns.iloc[full_sl]
+                full_financials = _slice_financials(financials, prices, full_sl)
 
                 if len(fold_signal) and fold_signal.index[0] in full_prices.index:
                     result = engine.run(
@@ -357,7 +386,7 @@ class WalkForwardValidator:
                         returns=full_returns,
                         benchmark_returns=test_benchmark,
                         sector_map=sector_map,
-                        financials=financials.iloc[full_sl] if financials is not None else None,
+                        financials=full_financials,
                         **(execution_gates or {}),
                     )
                 else:
@@ -367,7 +396,7 @@ class WalkForwardValidator:
                         returns=test_returns,
                         benchmark_returns=test_benchmark,
                         sector_map=sector_map,
-                        financials=financials,
+                        financials=full_financials,
                         **(execution_gates or {}),
                     )
 
