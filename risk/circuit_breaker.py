@@ -134,6 +134,9 @@ class RiskMonitor:
         # outside the lock let a pre-activation snapshot overwrite a newer
         # activation (lost update).
         self._persist_lock = threading.Lock()
+        # Re-entrant lock protecting in-memory risk state across trading,
+        # API, and scheduler threads.
+        self._state_lock = threading.RLock()
         if store is not None:
             self.attach_persistence(
                 store, tenant_id=self._tenant_id, audit=audit, restore=True,
@@ -480,8 +483,8 @@ class RiskMonitor:
                 dd_breach.auto_action = "warn"
             breaches.append(dd_breach)
 
-        # Update risk level
-        if any(b.severity == RiskLevel.KILL for b in breaches):
+        # Update risk level — never downgrade below KILL while kill_switch_active
+        if self.kill_switch_active or any(b.severity == RiskLevel.KILL for b in breaches):
             self.risk_level = RiskLevel.KILL
         elif any(b.severity == RiskLevel.RED for b in breaches):
             self.risk_level = RiskLevel.RED
@@ -492,8 +495,10 @@ class RiskMonitor:
         else:
             self.risk_level = RiskLevel.GREEN
 
-        # Determine if order should be blocked
-        is_approved = not any(b.auto_action == "block" for b in breaches)
+        # Determine if order should be blocked ("flatten" must also block new risk)
+        is_approved = not any(
+            b.auto_action in ("block", "flatten") for b in breaches
+        )
 
         if breaches:
             for b in breaches:
@@ -777,7 +782,10 @@ class RiskMonitor:
                                breach.message)
                 self.breaches.append(breach)
 
-        if state_breaches:
+        if self.kill_switch_active:
+            self._state_risk_level = RiskLevel.KILL
+            self.risk_level = RiskLevel.KILL
+        elif state_breaches:
             levels = [b.severity for b in state_breaches]
             if RiskLevel.KILL in levels:
                 self._state_risk_level = RiskLevel.KILL
@@ -954,14 +962,26 @@ class RiskMonitor:
 # flag on an instance no engine ever read, and the engine kept trading.
 # ---------------------------------------------------------------------------
 _default_monitor: RiskMonitor | None = None
+_monitors_by_tenant: dict[str, RiskMonitor] = {}
+_monitor_registry_lock = threading.Lock()
 
 
-def get_risk_monitor() -> RiskMonitor:
-    """Return the process-wide RiskMonitor, creating it on first use.
+def get_risk_monitor(tenant_id: str | None = None) -> RiskMonitor:
+    """Return the process-wide (or tenant-scoped) RiskMonitor.
 
-    Use this everywhere instead of constructing RiskMonitor() directly.
+    When ``tenant_id`` is omitted or ``"default"``, returns the legacy
+    process-wide default monitor so existing callers remain identical.
+    Distinct tenant IDs receive isolated instances so multi-tenant runs
+    cannot reset each other's kill switch or breach history.
     """
     global _default_monitor
-    if _default_monitor is None:
-        _default_monitor = RiskMonitor()
-    return _default_monitor
+    with _monitor_registry_lock:
+        if not tenant_id or tenant_id == "default":
+            if _default_monitor is None:
+                _default_monitor = RiskMonitor(tenant_id="default")
+            return _default_monitor
+        monitor = _monitors_by_tenant.get(tenant_id)
+        if monitor is None:
+            monitor = RiskMonitor(tenant_id=tenant_id)
+            _monitors_by_tenant[tenant_id] = monitor
+        return monitor

@@ -163,8 +163,9 @@ class Store:
     All writes are serialized through a lock.
     """
 
-    def __init__(self, db_path: str = "data/trading.db"):
+    def __init__(self, db_path: str = "data/trading.db", enforce_foreign_keys: bool = False):
         self._db_path = db_path
+        self._enforce_foreign_keys = bool(enforce_foreign_keys)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         # One long-lived connection per thread. Opening a fresh SQLite
@@ -172,6 +173,8 @@ class Store:
         # and write cost ~2.8 ms per operation -- ~95x the cost of the insert
         # itself -- and a live cycle performs hundreds of them.
         self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._all_conns: set[sqlite3.Connection] = set()
         self._init_schema()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -180,8 +183,12 @@ class Store:
             conn = sqlite3.connect(self._db_path, timeout=10)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            if self._enforce_foreign_keys:
+                conn.execute("PRAGMA foreign_keys=ON")
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
+            with self._conns_lock:
+                self._all_conns.add(conn)
         return conn
 
     @contextmanager
@@ -195,21 +202,40 @@ class Store:
             conn.rollback()
             raise
 
-    def close(self):
-        """Close this thread's connection (call before deleting the DB file).
+    @contextmanager
+    def transaction(self):
+        """Explicit BEGIN IMMEDIATE transaction for multi-table atomic writes."""
+        conn = self._get_connection()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
-        The WAL is checkpointed first so the committed rows live in the main
-        database file after shutdown (S16). Checkpoint failure must not stop
-        the connection from closing.
+    def close(self):
+        """Close all tracked thread-local connections and truncate WAL.
+
+        Previously only closed the calling thread's connection, leaking handles
+        from worker threads and blocking Windows WAL cleanup.
         """
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
+        with self._conns_lock:
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        current = getattr(self._local, "conn", None)
+        if current is not None and current not in conns:
+            conns.append(current)
+        for conn in conns:
             try:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error as exc:
                 logger.warning("WAL checkpoint on close failed: %s", exc)
-            conn.close()
-            self._local.conn = None
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._local.conn = None
 
     def checkpoint(self) -> None:
         """Flush the WAL into the main database file (TRUNCATE)."""

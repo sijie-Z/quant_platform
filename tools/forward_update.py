@@ -73,8 +73,15 @@ def refetch():
                 if df is None or df.empty:
                     raise ValueError("empty")
                 df["date"] = pd.to_datetime(df["date"])
+                df = df.loc[df["date"].dt.date <= today_date]
+                if df.empty:
+                    raise ValueError("empty after causal date filter")
+                df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
                 latest = df["date"].max().date()
-                if is_trading_day(today_date) and latest < today_date:
+                expected_session = today_date
+                while not is_trading_day(expected_session):
+                    expected_session -= dt.timedelta(days=1)
+                if latest < expected_session:
                     # A non-empty but stale response is a failure, not proof
                     # of suspension. Retry; never overwrite good data with it.
                     if attempt < 3:
@@ -431,9 +438,21 @@ def current_st_codes(as_of: pd.Timestamp | None = None) -> Path | None:
         path = (ROOT / ".scratch" / "orchestrate" /
                 f"st_codes_{target_date:%Y%m%d}.txt")
         if path.is_file():
-            log(f"ST snapshot: using dated PIT {path.name} for target "
-                f"{target_date}")
-            return path
+            try:
+                reused = [line.strip()
+                          for line in path.read_text(encoding="utf-8").splitlines()
+                          if line.strip()]
+            except OSError as exc:
+                log(f"ST snapshot: dated PIT {path.name} unreadable "
+                    f"({type(exc).__name__}: {exc}); fail closed")
+                return None
+            if reused and all(c.isdigit() and len(c) == 6 for c in reused):
+                log(f"ST snapshot: using dated PIT {path.name} for target "
+                    f"{target_date}")
+                return path
+            log(f"ST snapshot: dated PIT {path.name} failed shape checks; "
+                "fail closed")
+            return None
         log(f"ST snapshot failed: historical target {target_date} requires a "
             f"dated PIT ST snapshot with snapshot_date == target as_of; "
             f"expected {path.name}. The current ST list will not be used "
@@ -533,12 +552,13 @@ def ensure_monthly_target(strategy, latest, st_file=None):
         out = tdir / f"target_{stamp}.json"
         overdue = as_of < latest
         if overdue:
-            reason = valuation_reason(as_of)
-            if reason:
-                raise RuntimeError(
-                    f"{strategy['name']} overdue month-end target {stamp} "
-                    f"blocked: {reason}"
-                )
+            if _strategy_needs_valuation(strategy):
+                reason = valuation_reason(as_of)
+                if reason:
+                    raise RuntimeError(
+                        f"{strategy['name']} overdue month-end target {stamp} "
+                        f"blocked: {reason}"
+                    )
             log(f"{strategy['name']} detected overdue month-end target "
                 f"{stamp}; dated-PIT catch-up required")
             target_st = current_st_codes(as_of)
@@ -617,12 +637,19 @@ VALUATION_MAX_VINTAGE_DAYS = 21
 VALUATION_MAX_FAILED_FRACTION = 0.05
 
 
+def _strategy_needs_valuation(strategy: dict) -> bool:
+    """True when the strategy's factor list consumes valuation inputs (EP/BP)."""
+    factors = {piece.strip().lower() for piece in str(strategy.get("factors", "")).split(",")}
+    return bool(factors & {"ep", "bp"})
+
+
 def valuation_vintage_days(as_of: pd.Timestamp | None = None) -> float | None:
-    """Median age (days) of the newest valuation observation on/before as_of.
+    """Median age (days) of the newest valid PE observation on/before as_of.
 
     Computed from the valuation store itself rather than the cached
     vintage.json: a stale cache (or a refresh that died before writing the
-    file) must not make an old panel look fresh. ``as_of`` defaults to
+    file) must not make an old panel look fresh. Filters to ``pe_ttm.notna()``
+    so PB-only rows cannot disguise stale EP inputs. ``as_of`` defaults to
     today; the month-end gate passes the ledger date so overdue catch-up is
     judged on the data the target would actually use.
     """
@@ -636,6 +663,8 @@ def valuation_vintage_days(as_of: pd.Timestamp | None = None) -> float | None:
         return None
     val["date"] = pd.to_datetime(val["date"])
     val = val.loc[val["date"] <= anchor]
+    if "pe_ttm" in val.columns:
+        val = val.loc[val["pe_ttm"].notna()]
     if val.empty:
         return None
     newest = val.groupby("asset")["date"].max()
@@ -649,8 +678,8 @@ def valuation_refresh_failure(latest: pd.Timestamp) -> str | None:
         return None
     try:
         payload = json.loads(vintage_file.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
+    except (json.JSONDecodeError, OSError) as exc:
+        return f"valuation vintage.json is unreadable/corrupt ({type(exc).__name__}); fail closed"
     refreshed = str(payload.get("refreshed_at") or "")[:10]
     if refreshed != pd.Timestamp(latest).strftime("%Y-%m-%d"):
         return None
@@ -711,30 +740,55 @@ def main():
             return 2
     st_file = current_st_codes(latest) if is_month_end(latest) else None
     valuation_block = valuation_reason(latest)
+    valuation_blocked_any = False
     if valuation_block:
-        # The dated ST snapshot and the ledger rebuild must still happen:
-        # skipping forward_update entirely would lose this month's dated PIT
-        # ST file and permanently strand the month-end rebalance.
         log(f"ERROR: {valuation_block}")
-        errors = []
-        for s in STRATEGIES:
+    errors = []
+    for s in STRATEGIES:
+        has_overdue = bool(overdue_month_ends(s["targets"], latest))
+        if valuation_block and _strategy_needs_valuation(s):
+            valuation_blocked_any = True
+            if has_overdue:
+                # Overdue target execution date is already inside the ledger window;
+                # writing an un-rebalanced row would permanently deadlock the v3.3
+                # append-only barrier once the overdue target is recovered.
+                msg = (
+                    f"{s['name']}: overdue target blocked by valuation gate; "
+                    "skipping ledger rebuild to prevent append-only deadlock"
+                )
+                errors.append(msg)
+                log(f"ERROR: {msg}")
+                continue
+            # Month-end day itself does not execute the new target (it executes on
+            # the next session), so rebuilding today's ledger is safe.
             rc = track(s)
             if rc != 0:
                 errors.append(f"{s['name']}: paper_track exited {rc}")
-        return 2 if not errors else 1
-    errors = []
-    for s in STRATEGIES:
+            continue
+        target_failed = False
         try:
             ensure_monthly_target(s, latest, st_file)
         except Exception as exc:  # noqa: BLE001
+            target_failed = True
             errors.append(f"{s['name']}: {type(exc).__name__}: {exc}")
             log(errors[-1])
-        # The ledger must rebuild even when the month-end target is blocked:
-        # paper_track marks the existing book and later runs rebuild all dates.
+        if target_failed and has_overdue:
+            # Never publish an un-rebalanced row on or after an overdue target's
+            # execution date: paper_track's append-only barrier would reject future
+            # rebuilds once the overdue target is generated.
+            msg = (
+                f"{s['name']}: skipping ledger rebuild while overdue month-end "
+                "target is missing (protects append-only ledger barrier)"
+            )
+            errors.append(msg)
+            log(f"ERROR: {msg}")
+            continue
         rc = track(s)
         if rc != 0:
             errors.append(f"{s['name']}: paper_track exited {rc}")
-    return 1 if errors else 0
+    if errors:
+        return 1
+    return 2 if valuation_blocked_any else 0
 
 
 if __name__ == "__main__":

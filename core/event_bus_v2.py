@@ -722,30 +722,44 @@ class AsyncEventBus:
     # ── Delivery ──
 
     def _schedule_delivery(self, event: Event):
-        """Schedule async delivery from sync context."""
+        """Schedule async delivery from sync context with task tracking."""
         if self._loop:
-            asyncio.ensure_future(self._deliver_async(event), loop=self._loop)
+            task = asyncio.ensure_future(self._deliver_async(event), loop=self._loop)
+            pending = getattr(self, "_pending_delivery_tasks", None)
+            if pending is None:
+                pending = set()
+                self._pending_delivery_tasks = pending
+            pending.add(task)
+            task.add_done_callback(pending.discard)
+
+    async def _deliver_one(self, event: Event, queue: asyncio.Queue, stats: HandlerStats):
+        try:
+            while queue.full():
+                with self._metrics_lock:
+                    self._metrics["backpressure_waits"] += 1
+                await asyncio.sleep(0.0001)  # 100μs backoff
+            await queue.put(event)
+        except asyncio.QueueFull:
+            with self._metrics_lock:
+                self._metrics["errors"] += 1
+            logger.error("Queue full for handler '%s' on '%s'",
+                         stats.handler_name, event.topic)
 
     async def _deliver_async(self, event: Event):
-        """Deliver event to all matching handler queues."""
+        """Deliver event to all matching handler queues without head-of-line blocking."""
         handlers = self._get_matching_handlers(event.topic)
+        slow_tasks = []
 
         for handler, queue, stats, handler_type in handlers:
             try:
-                # Backpressure: wait if queue is full
-                while queue.full():
-                    with self._metrics_lock:
-                        self._metrics["backpressure_waits"] += 1
-                    await asyncio.sleep(0.0001)  # 100μs backoff
-
-                await queue.put(event)
-
+                queue.put_nowait(event)
             except asyncio.QueueFull:
-                # Should not happen with backpressure, but just in case
-                with self._metrics_lock:
-                    self._metrics["errors"] += 1
-                logger.error("Queue full for handler '%s' on '%s'",
-                           stats.handler_name, event.topic)
+                # Slow subscriber: defer its backpressure wait so fast/risk
+                # subscribers receive the event immediately without blocking.
+                slow_tasks.append(self._deliver_one(event, queue, stats))
+
+        if slow_tasks:
+            await asyncio.gather(*slow_tasks)
 
     def _deliver_sync(self, event: Event):
         """Synchronous delivery fallback (blocking)."""
@@ -753,8 +767,9 @@ class AsyncEventBus:
         for handler, queue, stats, handler_type in handlers:
             try:
                 if handler_type == 'async':
-                    logger.warning("Cannot deliver to async handler '%s' synchronously",
+                    logger.warning("Cannot deliver to async handler '%s' synchronously; enqueuing to DLQ",
                                  stats.handler_name)
+                    self._dlq.enqueue(event, stats.handler_name, "event loop not running for async handler")
                     continue
                 start = time.time_ns()
                 handler(event)
@@ -870,7 +885,6 @@ class AsyncEventBus:
 
                 try:
                     await handler(event)
-                    event.headers.pop("_retry_count", None)
                     latency = time.time_ns() - start
                     stats.record(latency)
                     with self._metrics_lock:
@@ -909,7 +923,6 @@ class AsyncEventBus:
 
                 try:
                     await loop.run_in_executor(None, handler, event)
-                    event.headers.pop("_retry_count", None)
                     latency = time.time_ns() - start
                     stats.record(latency)
                     with self._metrics_lock:
@@ -944,8 +957,18 @@ class AsyncEventBus:
                         if stats.handler_name == dl.handler_name:
                             try:
                                 if not queue.full():
-                                    dl.event.headers["_retry_count"] = str(dl.retry_count + 1)
-                                    await queue.put(dl.event)
+                                    retry_event = Event(
+                                        topic=dl.event.topic,
+                                        data=dl.event.data,
+                                        source=dl.event.source,
+                                        event_id=dl.event.event_id,
+                                        timestamp=dl.event.timestamp,
+                                        priority=dl.event.priority,
+                                        correlation_id=dl.event.correlation_id,
+                                        causation_id=dl.event.causation_id,
+                                        headers={**dl.event.headers, "_retry_count": str(dl.retry_count + 1)},
+                                    )
+                                    await queue.put(retry_event)
                                     logger.info("DLQ retry: event %s to '%s' (attempt %d)",
                                               dl.event.event_id, dl.handler_name,
                                               dl.retry_count + 1)

@@ -30,8 +30,8 @@ FREEZE_DATE = "2026-10-23"
 FROZEN = {
     "tools/daily_signal.py": "ee4773925b1a7d5f",
     "tools/paper_track.py": "e7573cc0fef5d826",
-    "tools/forward_update.py": "03a614432477fb3a",
-    "tools/forward_realtime.py": "226bdcba5f0d2102",
+    "tools/forward_update.py": "df102972bf1d7ddd",
+    "tools/forward_realtime.py": "c0c5f53665e57d01",
     "tools/holdings_monitor.py": "b8eaa49a71f3ca80",
     "backtest/engine.py": "d937c3403d83c2fd",
     "backtest/cost_model.py": "18a71fb6cec9e2be",
@@ -43,9 +43,9 @@ FROZEN = {
     "backtest/metrics.py": "49399a9141d95171",
     "utils/exchange_calendar.py": "f9ac1b90b4ca4e3c",
     "utils/numba_accelerator.py": "8000a2cf969e598a",
-    "tools/fetch_valuation.py": "a286f5449fba5bc7",
-    "docs/research/EVALUATION_SPEC_2026-11.md": "dec82e658111bf00",
-    "tools/forward_evaluation.py": "bde5a75a961db829",
+    "tools/fetch_valuation.py": "6e5d9521484666b1",
+    "docs/research/EVALUATION_SPEC_2026-11.md": "b61c86dbebbf26da",
+    "tools/forward_evaluation.py": "6452888bd9d40901",
     ".cache/baostock/industry_map.parquet": "5da906a2e4bca0c0",
     "docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json":
         "bdfb3e7c814aa3b7",

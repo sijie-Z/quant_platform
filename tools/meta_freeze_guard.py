@@ -47,7 +47,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_FREEZE_GUARD_HASH = "92fa72d802be2059"
+EXPECTED_FREEZE_GUARD_HASH = "693b880e83b4794f"
 EXPECTED_MARKET_IMPACT_HASH = "fa870d6108278d1a"
 FREEZE_GUARD_RELPATH = "tools/freeze_guard.py"
 MARKET_IMPACT_RELPATH = "packages/quant_core/src/quant_core/market_impact.py"

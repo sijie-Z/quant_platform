@@ -394,9 +394,10 @@ def test_main_detects_overdue_october_without_dated_st_snapshot(
         lambda strategy: tracked.append(strategy["name"]) or 0,
     )
     assert forward_update.main() == 1
-    # The ledger still rebuilds with the existing book when the overdue
-    # target is blocked; skipping it would silently freeze the NAV record.
-    assert tracked == ["turnover"]
+    # v4.1: when an overdue month-end target is missing, do NOT publish an
+    # un-rebalanced row on/after its execution date — doing so would permanently
+    # deadlock paper_track's v3.3 append-only barrier once recovered.
+    assert tracked == []
     output = capsys.readouterr().out
     assert "detected overdue month-end target 2026-10-30" in output
     assert "dated PIT ST snapshot" in output
@@ -923,8 +924,21 @@ def test_st_snapshot_does_not_multiply_fetch_attempts(
 def test_month_end_valuation_gate_blocks_target_but_keeps_st_and_ledger(
     forward_update, tmp_path, monkeypatch, capsys,
 ):
-    strategy = _strategy_with_target(tmp_path, "2026-10-23")
-    monkeypatch.setattr(forward_update, "STRATEGIES", [strategy])
+    # EP strategy depends on valuation -> blocked; pure turnover does not -> allowed.
+    (tmp_path / "ep").mkdir()
+    (tmp_path / "to").mkdir()
+    ep_strategy = _strategy_with_target(tmp_path / "ep", "2026-10-23")
+    ep_strategy["name"] = "ep_turnover"
+    ep_strategy["factors"] = "ep,turnover20d"
+    turnover_strategy = _strategy_with_target(tmp_path / "to", "2026-10-23")
+    turnover_strategy["name"] = "turnover"
+    turnover_strategy["factors"] = "turnover20d"
+    # Pre-seed 2026-10-30 so there is no overdue target on 2026-11-30.
+    for strat in (ep_strategy, turnover_strategy):
+        (strat["targets"] / "target_2026-10-30.json").write_text(
+            '{"as_of": "2026-10-30", "weights": {"600519": 0.5}}', encoding="utf-8",
+        )
+    monkeypatch.setattr(forward_update, "STRATEGIES", [ep_strategy, turnover_strategy])
     monkeypatch.setattr(sys, "argv", ["forward_update.py"])
     monkeypatch.setattr(forward_update, "refetch", lambda: [])
     monkeypatch.setattr(
@@ -944,19 +958,23 @@ def test_month_end_valuation_gate_blocks_target_but_keeps_st_and_ledger(
     )
     commands = []
 
-    def signal_unexpected(cmd, **kwargs):
+    def signal_capture(cmd, **kwargs):
         commands.append(cmd)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(forward_update.subprocess, "run", signal_unexpected)
+    monkeypatch.setattr(forward_update.subprocess, "run", signal_capture)
     tracked = []
     monkeypatch.setattr(
         forward_update, "track",
         lambda strategy: tracked.append(strategy["name"]) or 0,
     )
     assert forward_update.main() == 2
-    assert commands == [], "a stale-valuation month-end must not build a target"
-    assert tracked == ["turnover"], "the ledger must still rebuild"
+    # Only pure turnover builds a target; EP is blocked by stale valuation.
+    assert len(commands) == 1
+    assert "turnover20d" in commands[0]
+    assert "ep,turnover20d" not in commands[0]
+    # Month-end day itself does not execute the new target, so both ledgers rebuild.
+    assert tracked == ["ep_turnover", "turnover"]
     output = capsys.readouterr().out
     assert "median valuation vintage 30d exceeds" in output
 
@@ -1023,6 +1041,8 @@ def test_overdue_catchup_is_blocked_by_a_stale_valuation_gate(
 ):
     root = _st_test_root(forward_update, tmp_path, monkeypatch)
     strategy = _strategy_with_target(tmp_path, "2026-10-23")
+    strategy["name"] = "ep_turnover"
+    strategy["factors"] = "ep,turnover20d"
     snapshot_dir = root / ".scratch" / "orchestrate"
     snapshot_dir.mkdir(parents=True)
     (snapshot_dir / "st_codes_20261030.txt").write_text("000001\n", encoding="utf-8")
@@ -1046,8 +1066,21 @@ def test_overdue_catchup_is_blocked_by_a_stale_valuation_gate(
     )
     assert forward_update.main() == 1
     assert commands == [], "a stale-valuation overdue target must not be generated"
-    assert tracked == ["turnover"]
+    # Overdue target blocked -> must NOT write un-rebalanced 11-02 row to ledger.
+    assert tracked == []
     assert "blocked" in capsys.readouterr().out
+
+
+def test_valuation_vintage_ignores_pb_only_rows(forward_update, tmp_path, monkeypatch):
+    val = tmp_path / "valuation_wide.parquet"
+    pd.DataFrame({
+        "date": pd.to_datetime(["2026-11-01", "2026-12-10"]),
+        "asset": ["000001", "000001"],
+        "pe_ttm": [10.0, float("nan")],  # PB-only row must not look fresh for EP
+        "pb_mrq": [1.0, 1.1],
+    }).to_parquet(val)
+    monkeypatch.setattr(forward_update, "VAL", val)
+    assert forward_update.valuation_vintage_days(pd.Timestamp("2026-12-15")) == pytest.approx(44.0)
 
 
 def test_rebuild_carries_pe_across_a_partial_vendor_row(forward_update, tmp_path, monkeypatch):

@@ -464,9 +464,22 @@ class SimulatedBroker(BrokerInterface):
                 return order
             order.price = reference
 
-        # Validate lot size (per-instrument)
+        # Validate positive quantity
+        if order.quantity is None or int(order.quantity) <= 0:
+            order.status = OrderStatus.REJECTED
+            order.error_msg = f"Quantity must be positive, got {order.quantity}"
+            self._orders.append(order)
+            return order
+
+        # Validate lot size (per-instrument); allow odd-lot full liquidation on SELL
         lot_size = self._get_lot_size(order.code)
-        if order.quantity % lot_size != 0:
+        sell_pos = self._positions.get(order.code) if order.side == OrderSide.SELL else None
+        is_full_odd_lot_exit = (
+            order.side == OrderSide.SELL
+            and sell_pos is not None
+            and order.quantity == sell_pos.available
+        )
+        if order.quantity % lot_size != 0 and not is_full_odd_lot_exit:
             order.status = OrderStatus.REJECTED
             order.error_msg = f"Quantity must be multiple of {lot_size}, got {order.quantity}"
             self._orders.append(order)
@@ -520,11 +533,12 @@ class SimulatedBroker(BrokerInterface):
         trades = book.add_order(book_order)
 
         # Process trades from the LOB
+        multiplier = self._get_multiplier(order.code)
         total_filled = 0
         total_value = 0.0
         for trade in trades:
             total_filled += trade.quantity
-            total_value += trade.price * trade.quantity
+            total_value += trade.price * trade.quantity * multiplier
 
         # IOC semantics: the broker reports a rejection or partial fill, so
         # the unfilled remainder must not rest in the book. Leaving it there
@@ -540,13 +554,13 @@ class SimulatedBroker(BrokerInterface):
             self._orders.append(order)
             return order
 
-        # Average fill price
-        avg_fill_price = total_value / total_filled
+        # Average fill price (per-unit quote price)
+        avg_fill_price = total_value / (total_filled * multiplier)
 
         # Calculate costs (per-instrument rates)
         commission = self._get_commission(order.code, avg_fill_price, total_filled)
         tax = self._get_stamp_tax(order.code, avg_fill_price, total_filled, order.side)
-        slippage = abs(avg_fill_price - order.price) * total_filled
+        slippage = abs(avg_fill_price - order.price) * total_filled * multiplier
 
         # Update positions and cash
         if order.side == OrderSide.BUY:
@@ -563,30 +577,32 @@ class SimulatedBroker(BrokerInterface):
                     self._orders.append(order)
                     return order
                 total_filled = min(total_filled, affordable_qty)
-                total_value = avg_fill_price * total_filled
+                total_value = avg_fill_price * total_filled * multiplier
                 commission = self._get_commission(order.code, avg_fill_price, total_filled)
                 tax = self._get_stamp_tax(order.code, avg_fill_price, total_filled, order.side)
                 total_cost = total_value + commission + tax
 
             self._cash -= total_cost
+            t_plus = self._get_t_plus(order.code)
             pos = self._positions.get(order.code)
             if pos:
                 total_qty = pos.quantity + total_filled
                 pos.avg_cost = (pos.avg_cost * pos.quantity + avg_fill_price * total_filled) / total_qty
                 pos.quantity = total_qty
+                if t_plus == 0:
+                    pos.available += total_filled
             else:
-                pos = Position(code=order.code, quantity=total_filled, avg_cost=avg_fill_price)
+                pos = Position(
+                    code=order.code,
+                    quantity=total_filled,
+                    available=total_filled if t_plus == 0 else 0,
+                    avg_cost=avg_fill_price,
+                )
                 self._positions[order.code] = pos
             # Mark to market at the fill price.
-            #
-            # A new position otherwise keeps market_value = 0 until the next
-            # update_market_prices() call, which the live engine makes *before*
-            # it executes orders (engine.py, step 1 vs step 3). For the rest of
-            # the cycle the position contributed nothing to equity while its
-            # cost had already left cash, so the step-4 P&L snapshot reported
-            # the whole purchase as a loss.
             pos.update_price(avg_fill_price)
-            self._today_bought.add(order.code)
+            if t_plus > 0:
+                self._today_bought.add(order.code)
         else:  # SELL
             # The availability check above and this mutation are inside the
             # same `_lock`, so the position cannot have been removed by a
@@ -596,7 +612,7 @@ class SimulatedBroker(BrokerInterface):
             pos = self._positions[order.code]
             pos.quantity -= total_filled
             pos.available -= total_filled
-            pos.realized_pnl += (avg_fill_price - pos.avg_cost) * total_filled
+            pos.realized_pnl += (avg_fill_price - pos.avg_cost) * total_filled * multiplier - commission - tax
             pos.update_price(avg_fill_price)
             if pos.quantity <= 0:
                 del self._positions[order.code]
@@ -1794,6 +1810,12 @@ class QMTBroker(BrokerInterface):
             if order.order_type == OrderType.MARKET:
                 price = 0.0  # QMT uses 0 for market orders
 
+            # Pre-register local intent before calling C++ order_stock() so an
+            # immediate callback thread cannot miss this order and drop its fill.
+            with self._resync_lock:
+                if order not in self._orders:
+                    self._orders.append(order)
+
             submission_started = True
             broker_id = self._trader.order_stock(
                 account=self._account,
@@ -1815,7 +1837,8 @@ class QMTBroker(BrokerInterface):
                 order.error_msg = f"QMT order_stock rejected (broker_id={broker_id!r})"
                 order.updated_at = datetime.now().isoformat()
                 with self._resync_lock:
-                    self._orders.append(order)
+                    if order not in self._orders:
+                        self._orders.append(order)
                 logger.error("QMT order_stock rejected: %s %s %d@%.2f (broker_id=%r)",
                              order.side.value, order.code, order.quantity,
                              order.price, broker_id)
@@ -1825,24 +1848,20 @@ class QMTBroker(BrokerInterface):
             order.status = OrderStatus.SUBMITTED
             order.updated_at = datetime.now().isoformat()
             with self._resync_lock:
-                # A concurrent resync can recover this broker order between
-                # order_stock() returning and this append (query_stock_orders
-                # already lists it). Appending would create two entries for
-                # one broker id, and callbacks/resync only update the first,
-                # leaving the caller's order permanently stale. Keep the
-                # single tracked entry and return it instead.
                 tracked = next(
                     (o for o in self._orders
-                     if str(o.broker_order_id) == order.broker_order_id),
+                     if o is not order and str(o.broker_order_id) == order.broker_order_id),
                     None,
                 )
-                if tracked is not None and tracked is not order:
+                if tracked is not None:
                     logger.info(
                         "QMT order %s already recovered by a concurrent "
-                        "resync; not duplicating", broker_id,
+                        "resync; deduplicating local pre-registration", broker_id,
                     )
+                    if order in self._orders:
+                        self._orders.remove(order)
                     order = tracked
-                else:
+                elif order not in self._orders:
                     self._orders.append(order)
 
             logger.info("QMT order: %s %s %d@%.2f (qmt_id=%s)",
@@ -1943,9 +1962,10 @@ class QMTBroker(BrokerInterface):
                 return None
 
             positions: list[Position] = []
+            fresh_map: dict[str, Position] = {}
             for p in raw:
-                code = from_qmt_code(qmt_position_to_dict(p).get("code", ""))
                 d = qmt_position_to_dict(p)
+                code = from_qmt_code(d.get("code", ""))
                 pos = Position(
                     code=code,
                     quantity=d.get("volume", 0),
@@ -1953,8 +1973,10 @@ class QMTBroker(BrokerInterface):
                     avg_cost=d.get("avg_price", 0.0),
                     market_value=d.get("market_value", 0.0),
                 )
-                self._positions[code] = pos
+                fresh_map[code] = pos
                 positions.append(pos)
+            with self._resync_lock:
+                self._positions = fresh_map
 
             return positions
 
@@ -1981,9 +2003,10 @@ class QMTBroker(BrokerInterface):
         """
         self._ensure_connected()
         self._maybe_resync()
-        if status:
-            return [o for o in self._orders if o.status == status]
-        return list(self._orders)
+        with self._resync_lock:
+            if status:
+                return [o for o in self._orders if o.status == status]
+            return list(self._orders)
 
     def get_orders_authoritative(self) -> list[Order] | None:
         """Return the order book only when its latest resync succeeded.
@@ -1996,7 +2019,8 @@ class QMTBroker(BrokerInterface):
         self._ensure_connected()
         if not self._maybe_resync():
             return None
-        return list(self._orders)
+        with self._resync_lock:
+            return list(self._orders)
 
     def get_account(self) -> dict:
         """Get account balance from QMT.
@@ -2305,47 +2329,45 @@ class QMTBroker(BrokerInterface):
         traded = int(getattr(xt_order, "traded_volume", 0) or 0)
         traded_price = float(getattr(xt_order, "traded_price", 0) or 0)
 
-        for order in self._orders:
-            if str(order.broker_order_id) == broker_order_id:
-                if order.status in self._TERMINAL_STATUSES:
-                    if (order.status == OrderStatus.CANCELLED
-                            and traded > int(order.filled_quantity or 0)):
-                        # A partially cancelled order can still have late
-                        # executions. Only the broker's larger cumulative
-                        # snapshot may raise the fill; lifecycle stays closed.
-                        self._record_order_fill_snapshot(
-                            order, traded, traded_price,
-                        )
-                        order.updated_at = datetime.now().isoformat()
-                        self._publish_event("qmt.order_update", order.to_dict())
-                    else:
+        event_payload = None
+        with self._resync_lock:
+            for order in self._orders:
+                if str(order.broker_order_id) == broker_order_id:
+                    if order.status in self._TERMINAL_STATUSES:
+                        if (order.status == OrderStatus.CANCELLED
+                                and traded > int(order.filled_quantity or 0)):
+                            self._record_order_fill_snapshot(
+                                order, traded, traded_price,
+                            )
+                            order.updated_at = datetime.now().isoformat()
+                            event_payload = order.to_dict()
+                        else:
+                            logger.debug(
+                                "Ignoring stale QMT update %s for terminal order %s (%s)",
+                                status.value, order.order_id, order.status.value,
+                            )
+                        break
+                    if (order.status == OrderStatus.PARTIAL
+                            and status in (OrderStatus.PENDING, OrderStatus.SUBMITTED)):
                         logger.debug(
-                            "Ignoring stale QMT update %s for terminal order %s (%s)",
-                            status.value, order.order_id, order.status.value,
+                            "Ignoring stale QMT update %s for partially filled order %s",
+                            status.value, order.order_id,
                         )
+                        break
+                    if (order.status == OrderStatus.SUBMITTED
+                            and status == OrderStatus.PENDING):
+                        logger.debug(
+                            "Ignoring stale QMT update %s for submitted order %s",
+                            status.value, order.order_id,
+                        )
+                        break
+                    order.status = status
+                    self._record_order_fill_snapshot(order, traded, traded_price)
+                    order.updated_at = datetime.now().isoformat()
+                    event_payload = order.to_dict()
                     break
-                if (order.status == OrderStatus.PARTIAL
-                        and status in (OrderStatus.PENDING, OrderStatus.SUBMITTED)):
-                    logger.debug(
-                        "Ignoring stale QMT update %s for partially filled order %s",
-                        status.value, order.order_id,
-                    )
-                    break
-                if (order.status == OrderStatus.SUBMITTED
-                        and status == OrderStatus.PENDING):
-                    # UNREPORTED/WAIT_REPORTING arriving after a REPORTED
-                    # callback is a stale pre-report snapshot; demoting it
-                    # would make cancel_order refuse a live order.
-                    logger.debug(
-                        "Ignoring stale QMT update %s for submitted order %s",
-                        status.value, order.order_id,
-                    )
-                    break
-                order.status = status
-                self._record_order_fill_snapshot(order, traded, traded_price)
-                order.updated_at = datetime.now().isoformat()
-                self._publish_event("qmt.order_update", order.to_dict())
-                break
+        if event_payload is not None:
+            self._publish_event("qmt.order_update", event_payload)
 
     def _on_trade(self, xt_trade: Any) -> None:
         """Apply one uniquely identified XtTrade execution.
@@ -2619,7 +2641,7 @@ class XTPBroker(BrokerInterface):
         distinguishable.
         """
         if not self._connected:
-            return []
+            return None
         try:
             # XTP queries positions by exchange
             positions = []
@@ -2657,11 +2679,12 @@ class XTPBroker(BrokerInterface):
             return {"connected": False, "broker": "xtp"}
         try:
             asset = self._trader.QueryAsset(session_id=0, request_id=0)
+            positions = self.get_positions()
             return {
                 "total_equity": round(getattr(asset, "total_asset", 0), 2),
                 "cash": round(getattr(asset, "buying_power", 0), 2),
                 "market_value": round(getattr(asset, "market_value", 0), 2),
-                "n_positions": len(self.get_positions()),
+                "n_positions": len(positions) if positions is not None else None,
                 "connected": True,
                 "broker": "xtp",
                 "client_id": self._client_id,

@@ -232,7 +232,7 @@ def _run_single_backtest(args: tuple) -> BacktestResult:
         processed_factors, _ic_results, sector_map, fin_unstacked = _compute_factors(
             prices, returns, financials, metadata, turnover, config=config,
         )
-        signal = _generate_signal(config, processed_factors, returns)
+        signal = _generate_signal(config, processed_factors, returns, prices=prices)
         backtest_result = _run_backtest(
             config, signal, prices, returns, benchmark, sector_map,
             fin_unstacked if fin_unstacked is not None else financials,

@@ -127,3 +127,32 @@ def test_rebuild_merged_ignores_out_of_universe_assets(
     assert total == 1
     merged = pd.read_parquet(out / "valuation_wide.parquet").reset_index()
     assert set(merged["asset"]) == {"600519"}
+    # vintage_days must also ignore out-of-universe assets (e.g. 999999).
+    vintage = valuation.vintage_days(dt.date(2026, 10, 30))
+    assert set(vintage.keys()) == {"600519"}
+
+
+def test_refresh_asset_backfills_late_arriving_pe_without_overwriting(
+    valuation, tmp_path, monkeypatch,
+):
+    _, per_asset = _root(valuation, tmp_path, monkeypatch)
+    existing = pd.DataFrame({
+        "date": [pd.Timestamp("2026-10-24"), pd.Timestamp("2026-10-28")],
+        "pe_ttm": [10.5, float("nan")],
+        "pb_mrq": [1.1, 1.2],
+        "asset": ["600519", "600519"],
+    })
+    existing.to_parquet(per_asset / "600519.parquet", index=False)
+    incoming = pd.DataFrame({
+        "pe_ttm": [99.0, 12.3],
+        "pb_mrq": [9.9, 9.9],
+    }, index=pd.to_datetime(["2026-10-24", "2026-10-28"]))
+    incoming.index.name = "date"
+    changed = valuation.refresh_asset("600519", incoming, dt.date(2026, 10, 28))
+    assert changed == 1
+    stored = pd.read_parquet(per_asset / "600519.parquet").set_index("date")
+    # Existing non-null values must stay untouched.
+    assert stored.loc[pd.Timestamp("2026-10-24"), "pe_ttm"] == pytest.approx(10.5)
+    assert stored.loc[pd.Timestamp("2026-10-28"), "pb_mrq"] == pytest.approx(1.2)
+    # Missing PE on 10-28 is backfilled.
+    assert stored.loc[pd.Timestamp("2026-10-28"), "pe_ttm"] == pytest.approx(12.3)

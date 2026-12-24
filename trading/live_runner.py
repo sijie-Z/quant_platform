@@ -896,7 +896,7 @@ class LiveRunner:
                 if result.get("status") in ("filled", "partial"):
                     self._trade_count += 1
 
-            if self._dual_track:
+            if self._dual_track and result is not None:
                 paper_record = self._execute_signal_paper(sig, primary=result)
                 if paper_record:
                     paper_records.append(paper_record)
