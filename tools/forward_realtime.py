@@ -53,14 +53,36 @@ def load_book(name: str) -> dict | None:
     return book
 
 
+SPOT_TIMEOUT_SECONDS = 60.0
+
+
 def spot_panel() -> pd.DataFrame:
+    import threading
+
     import akshare as ak
 
-    frame = ak.stock_zh_a_spot()
+    box: dict[str, object] = {}
+
+    def _call() -> None:
+        try:
+            box["frame"] = ak.stock_zh_a_spot()
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    worker = threading.Thread(target=_call, daemon=True)
+    worker.start()
+    worker.join(SPOT_TIMEOUT_SECONDS)
+    if worker.is_alive():
+        raise TimeoutError(f"realtime spot exceeded {SPOT_TIMEOUT_SECONDS:.0f}s")
+    if "error" in box:
+        raise box["error"]  # type: ignore[misc]
+    frame = box.get("frame")
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        raise RuntimeError("realtime spot response is empty or malformed")
     code_col = "代码" if "代码" in frame.columns else "code"
     price_col = "最新价" if "最新价" in frame.columns else "price"
     prev_col = "昨收" if "昨收" in frame.columns else "prev_close"
-    if frame.empty or not {code_col, price_col, prev_col}.issubset(frame.columns):
+    if not {code_col, price_col, prev_col}.issubset(frame.columns):
         raise RuntimeError("realtime spot response is empty or malformed")
     panel = pd.DataFrame({
         "code": frame[code_col].astype(str).str[-6:],
@@ -130,16 +152,16 @@ def load_hfq_scale(book: dict) -> dict[str, float]:
 
 
 def book_snapshot(book: dict, spot: pd.DataFrame,
-                  hfq_scale: dict[str, float] | None = None) -> dict:
+                  hfq_scale: dict[str, float] | None = None,
+                  target_as_of: str | None = None,
+                  execution_status: str | None = None,
+                  benchmark_return: float | None = None) -> dict:
     """Mark the actual official positions and cash to the latest quotes.
 
-    The book's ``reference_price`` is whatever raw-price basis ``paper_track``
-    used (for the Sina panel: amount/volume, verified equal to
-    ``value / shares`` on every position), and the book's share counts are
-    derived from that same basis. Sina's realtime quote is raw too, so the
-    bases already match and NO scaling is applied. ``hfq_scale`` is retained
-    as an explicit override: if the book ever moves to an hfq reference
-    basis, callers must supply the conversion or the revaluation is wrong.
+    Uses ``position["value"] * (1 + spot["return"])`` when Sina's ex-rights
+    previous-close return is valid, eliminating both yesterday-VWAP drift
+    (``amount/volume`` vs official close) and false ex-dividend drops. Falls
+    back to ``shares * latest`` only when ``return`` is unavailable.
     """
     cash = float(book["cash"])
     positions_value = float(book.get(
@@ -150,28 +172,43 @@ def book_snapshot(book: dict, spot: pd.DataFrame,
     current_value = 0.0
     quoted = 0
     stale = []
+    has_return = "return" in spot.columns and "prev_close" in spot.columns
     for position in book["positions"]:
         code = position["code"]
+        pos_value = float(position["value"])
         reference = float(position["reference_price"])
         shares = position.get("shares")
         if shares is None:
-            shares = float(position["value"]) / reference
+            shares = pos_value / reference
+        ret = spot["return"].get(code, float("nan")) if has_return else float("nan")
+        prev_close = spot["prev_close"].get(code, float("nan")) if has_return else float("nan")
         latest = spot["latest"].get(code, float("nan"))
-        if pd.notna(latest) and float(latest) > 0:
-            # Both the book reference and the Sina quote are raw-price basis.
-            price = float(latest)
+        if (
+            pd.notna(ret) and pd.notna(prev_close)
+            and float(prev_close) > 0 and pd.notna(latest) and float(latest) > 0
+        ):
+            current_value += pos_value * (1.0 + float(ret))
+            quoted += 1
+        elif pd.notna(latest) and float(latest) > 0:
+            scale = float((hfq_scale or {}).get(code, 1.0))
+            current_value += float(shares) * float(latest) * scale
             quoted += 1
         else:
-            price = reference
+            current_value += pos_value
             stale.append(code)
-        current_value += float(shares) * price
     indicative_nav = cash + current_value
+    ret_since_close = indicative_nav / official_nav - 1.0
     return {
         "basis": "official_book",
+        "target_as_of": target_as_of,
+        "execution_status": execution_status or "unknown",
         "official_ledger_date": book["as_of"],
         "official_nav": official_nav,
         "indicative_nav": indicative_nav,
-        "return_since_official_close": indicative_nav / official_nav - 1.0,
+        "return_since_official_close": ret_since_close,
+        "indicative_excess_vs_universe": (
+            ret_since_close - benchmark_return if benchmark_return is not None else None
+        ),
         "n_positions": len(book["positions"]),
         "quoted_assets": quoted,
         "stale_assets": stale,
@@ -200,9 +237,14 @@ def snapshot() -> dict:
             )
         weights.attrs["execution_status"] = "pending_execution" if pending else "scheduled"
         book = load_book(name)
-        weight_scale = load_hfq_scale(book) if book is not None else {}
         if book is not None:
-            strategies[name] = book_snapshot(book, spot, weight_scale)
+            strategies[name] = book_snapshot(
+                book,
+                spot,
+                target_as_of=weights.attrs.get("as_of"),
+                execution_status=weights.attrs.get("execution_status"),
+                benchmark_return=benchmark_return,
+            )
         else:
             strategies[name] = strategy_snapshot(
                 name, weights, spot, benchmark_return,
@@ -223,7 +265,10 @@ def snapshot() -> dict:
 def write_snapshot(payload: dict, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, ensure_ascii=False, indent=2)
-    (out_dir / "latest.json").write_text(text, encoding="utf-8")
+    latest_path = out_dir / "latest.json"
+    tmp_path = latest_path.with_name(latest_path.name + ".tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    tmp_path.replace(latest_path)
     rows = []
     for name, values in payload["strategies"].items():
         rows.append({

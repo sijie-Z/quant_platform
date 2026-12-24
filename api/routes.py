@@ -1211,7 +1211,7 @@ def _execute_pipeline(run_id: str, req: RunRequest):
         # Stage 3: Alpha
         _update_status(run_id, 50, "alpha")
         with pipeline_stage("alpha"):
-            signal = _generate_signal(config, processed_factors, returns)
+            signal = _generate_signal(config, processed_factors, returns, prices=prices)
 
         # Stage 4-5: Backtest
         _update_status(run_id, 70, "backtest")
@@ -2244,8 +2244,8 @@ def _run_compare(req: CompareRequest) -> CompareResult:
 
     prices, returns, benchmark, metadata, financials, turnover = _load_data(config, use_tushare=False)
     processed_factors, _ic_results, sector_map, fin_unstacked = _compute_factors(
-        prices, returns, financials, metadata, turnover)
-    signal = _generate_signal(config, processed_factors, returns)
+        prices, returns, financials, metadata, turnover, config=config)
+    signal = _generate_signal(config, processed_factors, returns, prices=prices)
 
     table = []
     for opt in req.optimizers:
@@ -2317,8 +2317,8 @@ def _run_sweep(req: SweepRequest) -> SweepResult:
             config.universe.n_stocks = n_stocks
             prices, returns, benchmark, metadata, financials, turnover = _load_data(config, use_tushare=False)
             processed_factors, _ic_results, sector_map, fin_unstacked = _compute_factors(
-                prices, returns, financials, metadata, turnover)
-            signal = _generate_signal(config, processed_factors, returns)
+                prices, returns, financials, metadata, turnover, config=config)
+            signal = _generate_signal(config, processed_factors, returns, prices=prices)
             bt_results = _run_backtest(
                 config, signal, prices, returns, benchmark,
                 sector_map, fin_unstacked,
@@ -2750,6 +2750,16 @@ async def create_order(order_req: dict):
     strategy = str(order_req.get("strategy", "") or "")
     if len(strategy) > 64:
         raise HTTPException(422, "strategy is limited to 64 characters")
+    # Pre-trade risk & kill-switch gate: OMS orders must not bypass RiskMonitor.
+    approved, breaches = _core_risk.check_pre_trade({
+        "ticker": ticker,
+        "side": side,
+        "quantity": quantity,
+        "price": limit_price or 0.0,
+    })
+    if not approved:
+        msg = "; ".join(b.message for b in breaches) or "Blocked by risk monitor"
+        raise HTTPException(403, f"Risk check failed: {msg}")
     try:
         oms = _get_oms()
         order = oms.create_order(

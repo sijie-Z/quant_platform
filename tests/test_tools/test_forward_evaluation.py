@@ -77,7 +77,9 @@ def test_metrics_reports_hac_interval_and_autocorrelation(evaluation):
 
 
 def test_sharpe_ci_uses_lo_formula_with_years(evaluation):
-    returns = np.array([0.001, -0.002, 0.003, -0.001, 0.002, -0.003] * 4)
+    # Positive Sharpe series so the 0.5*SR_daily^2 term is non-zero and distinguishes
+    # the corrected daily-annualized Lo (2002) formula from the old double-252 bug.
+    returns = np.array([0.008, -0.002, 0.006, -0.001, 0.005, -0.003] * 8)
     nav = pd.Series(
         2_000_000.0 * np.cumprod(1.0 + returns),
         index=pd.bdate_range("2026-10-26", periods=len(returns)),
@@ -85,9 +87,32 @@ def test_sharpe_ci_uses_lo_formula_with_years(evaluation):
     result = evaluation.metrics(nav)
     sr = result["sharpe_rf0"]
     n = result["n_days"]
-    expected = np.sqrt(252.0 * (1.0 + 0.5 * sr ** 2) / n)
+    sr_daily = sr / np.sqrt(252.0)
+    expected = np.sqrt(252.0 * (1.0 + 0.5 * sr_daily ** 2) / n)
     half_width = (result["sharpe_95ci"][1] - result["sharpe_95ci"][0]) / 2
     assert half_width == pytest.approx(1.96 * expected, rel=1e-9)
+    # Must NOT suffer from the old bug that squared annualized SR directly.
+    buggy = np.sqrt(252.0 * (1.0 + 0.5 * sr ** 2) / n)
+    assert abs(half_width - 1.96 * buggy) > 0.5
+
+
+def test_robustness_diagnostic_excludes_top3_excess_days(evaluation):
+    dates = pd.bdate_range("2026-10-26", periods=10)
+    bench = pd.Series([0.0] * 10, index=dates)
+    # 3 big positive days (+3% each) and 7 small negative days (-0.2% each):
+    # total excess is positive, but excluding top-3 turns negative -> FAIL.
+    strat = pd.Series([0.03, 0.03, 0.03] + [-0.002] * 7, index=dates)
+    rob = evaluation.robustness_diagnostic(strat, bench, top_k=3)
+    assert rob["top_k_excluded"] == 3
+    assert len(rob["excluded_dates"]) == 3
+    assert rob["remaining_cum_excess_arithmetic"] == pytest.approx(-0.014, abs=1e-9)
+    assert rob["pass"] is False
+
+    # If remaining days are positive (+0.2% each) -> PASS.
+    strat_pass = pd.Series([0.03, 0.03, 0.03] + [0.002] * 7, index=dates)
+    rob_pass = evaluation.robustness_diagnostic(strat_pass, bench, top_k=3)
+    assert rob_pass["remaining_cum_excess_arithmetic"] == pytest.approx(0.014, abs=1e-9)
+    assert rob_pass["pass"] is True
 
 
 def test_metrics_rejects_zero_volatility(evaluation):

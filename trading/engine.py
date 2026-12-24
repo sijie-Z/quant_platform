@@ -950,12 +950,9 @@ class LiveTradingEngine:
         if price <= 0:
             return {"order_id": "", "status": OrderStatus.REJECTED.value,
                     "error_msg": "Price must be positive"}
-        # D5: a persisted kill switch must block manual orders too. Only the
-        # API route used to guard manual orders, so a direct/embedded caller
-        # could trade straight through an active kill.
-        if getattr(self._risk, "kill_switch_active", False):
-            return {"order_id": "", "status": OrderStatus.REJECTED.value,
-                    "error_msg": "Kill switch active; orders blocked until deactivated"}
+        # D5: a persisted kill switch blocks new risk, while allowing
+        # risk-reducing sells via RiskMonitor.check_pre_trade (so operators can
+        # still manually flatten an open position during an emergency).
         order = Order(code=code, side=OrderSide(side), quantity=quantity, price=price)
         order_dict = {"ticker": order.code, "side": order.side.value,
                       "quantity": order.quantity, "price": order.price}
@@ -1102,11 +1099,16 @@ class LiveTradingEngine:
                 quantity=quantity,
                 price=price if price > 0 else 0.0,
             )
+            with self._fills_in_flight_lock:
+                self._fills_in_flight += 1
             try:
                 result = self._broker.place_order(order)
             except Exception as exc:
                 logger.error("De-risking sell failed for %s: %s", pos.code, exc)
                 continue
+            finally:
+                with self._fills_in_flight_lock:
+                    self._fills_in_flight -= 1
 
             cycle.orders.append(result.to_dict())
             if (result.status in (OrderStatus.FILLED, OrderStatus.PARTIAL)

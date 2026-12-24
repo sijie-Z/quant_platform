@@ -326,3 +326,37 @@
 **当前读数**：卡在 ②归因关——t(α)=1.08/1.02 < 1.5（alpha 未证明）；③ 勉强过（+0.50/+0.26pp）；④ 未开始。
 
 **哈希**：`docs/research/EVALUATION_SPEC_2026-11.md` → `dec82e658111bf00`（守卫 22 项全绿）。
+
+## 20. v4.1 —— 评估器四关落地与跨日死锁/计量缺陷修复（2026-12-24）
+
+**触发**：全栈三路只读架构审计发现前向评估器与数据链存在 6 处未记录实现缺陷（均为缺陷修复与 v4.0 规范落地，**不改变策略定义、因子参数、组合约束、历史目标与已公布 `nav.csv` 净值**）。
+
+**修复清单**：
+
+1. **`tools/forward_evaluation.py` + `docs/research/EVALUATION_SPEC_2026-11.md`**：
+   - 正式落地 §12 四关裁决（含第③关稳健关：剔除对 B1 日超额最大 3 日后的剩余算术累计超额 `sum(r_t - b1_t) > 0`，同步输出几何复利口径作对照；相关性 > 0.9 联合裁决延伸至 ①②③ 关）；
+   - 修正 §6 Lo (2002) 年化 Sharpe 标准误二次乘 252 错误（改为 `sqrt(252*(1 + 0.5*SR_d^2)/n)`）；
+   - 修正 `newey_west_se` 滞后自协方差分母为标准 `n`（保证 Bartlett 核半正定），并将 §10 `attribution_diagnostic` 升级为完整 OLS Newey-West HAC 协方差矩阵 `(X'X)^{-1} S (X'X)^{-1}`；
+   - `st_panel()` 检查 `rs.error_code != "0"` 即抛错并原子写缓存；`b1_returns()` 增加 `np.isfinite` 校验；`input_digests` 补入两份 `nav.csv` 与 `exchange_calendar.py` 哈希；报告改为原子写。
+2. **`tools/forward_update.py`**：
+   - 解除 v3.1×v3.3 跨日只追加永久死锁：存在 overdue 月末目标且生成失败时跳过 `track()`（月末当天非 overdue 仍照常 `track()`）；
+   - `valuation_vintage_days()` 按 `pe_ttm.notna()` 计算防 PB-only 绕过；估值门禁仅阻断依赖估值的策略（`ep/bp`），不再误杀纯换手策略；`vintage.json` 损坏时 fail-closed；
+   - `refetch()` 增加因果日期截断、排序去重与非交易日最新交易日检验；历史 PIT ST 文件复用增加格式校验。
+3. **`tools/fetch_valuation.py`**：
+   - `fetch()` 增加 60s 线程超时、`pd.to_numeric` 强转与同日去重；
+   - `refresh_asset()` 保留新日期行的同时回填已存日期的缺失单列（不覆写已存在的非空值），解决迟到 PE/PB 永久丢失问题；
+   - `vintage_days()` 按股票池过滤并排除 `.tmp`；`vintage.json` 改为原子写；空股票池退出 2。
+4. **`tools/forward_realtime.py`**：
+   - `book_snapshot()` 优先用 `value * (1 + spot["return"])` 消除昨日 VWAP 偏差与除权假暴跌，补透传 `target_as_of`/`execution_status`/`indicative_excess_vs_universe`；`spot_panel()` 加 60s 超时，`latest.json` 原子写。
+5. **补登记历史哈希**：补记提交 `b8e4c35`（2026-11-24）对 `tools/holdings_monitor.py` 的变更，哈希为 `b8eaa49a71f3ca80`（与 `freeze_guard.py` 一致）。
+
+**v4.1 归一化哈希（sha256[:16]）**：
+
+| 文件 | 哈希 |
+|---|---|
+| `tools/forward_evaluation.py` | `6452888bd9d40901` |
+| `docs/research/EVALUATION_SPEC_2026-11.md` | `b61c86dbebbf26da` |
+| `tools/forward_update.py` | `df102972bf1d7ddd` |
+| `tools/fetch_valuation.py` | `6e5d9521484666b1` |
+| `tools/forward_realtime.py` | `c0c5f53665e57d01` |
+| `tools/holdings_monitor.py`（补登记） | `b8eaa49a71f3ca80` |

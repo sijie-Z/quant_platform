@@ -51,6 +51,8 @@ def test_missing_quote_is_explicit(realtime):
 
 
 def test_official_book_marks_actual_positions_and_cash(realtime):
+    # 600000 has reference_price=20 (e.g. pre-split/VWAP) vs spot prev_close=10,
+    # return=-4%. Using value*(1+return) prevents false -52% ex-rights drops.
     book = {
         "as_of": "2026-10-26",
         "cash": 1000.0,
@@ -62,11 +64,17 @@ def test_official_book_marks_actual_positions_and_cash(realtime):
              "reference_price": 20.0, "shares": 50.0},
         ],
     }
-    result = realtime.book_snapshot(book, _spot())
+    result = realtime.book_snapshot(
+        book, _spot(), target_as_of="2026-10-23",
+        execution_status="scheduled", benchmark_return=0.01,
+    )
     assert result["basis"] == "official_book"
     assert result["official_nav"] == pytest.approx(3000.0)
-    assert result["indicative_nav"] == pytest.approx(2580.0)
-    assert result["return_since_official_close"] == pytest.approx(-0.14)
+    assert result["indicative_nav"] == pytest.approx(3060.0)
+    assert result["return_since_official_close"] == pytest.approx(0.02)
+    assert result["indicative_excess_vs_universe"] == pytest.approx(0.01)
+    assert result["target_as_of"] == "2026-10-23"
+    assert result["execution_status"] == "scheduled"
     assert result["quoted_assets"] == 2
     assert result["complete"] is True
 

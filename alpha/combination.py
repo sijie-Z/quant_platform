@@ -222,6 +222,7 @@ def _build_row(
         return None
 
     numerator = None
+    present_any = None
     has_values = False
     for name, factor in aligned.items():
         w = weights.get(name, 0.0)
@@ -233,15 +234,21 @@ def _build_row(
             continue
         has_values = True
         vals = factor.loc[date]
+        present = vals.notna()
         contribution = (vals * w).fillna(0.0)
         if numerator is None:
             numerator = contribution
+            present_any = present.copy()
         else:
             numerator = numerator.add(contribution, fill_value=0.0)
+            present_any = present_any.reindex(numerator.index, fill_value=False) | present.reindex(numerator.index, fill_value=False)
 
     if numerator is None or not has_values:
         return None
-    return numerator / total_abs
+    result = numerator / total_abs
+    if present_any is not None:
+        result = result.where(present_any)
+    return result
 
 
 def _asset_universe(factors: dict[str, pd.DataFrame]) -> pd.Index:
@@ -334,21 +341,28 @@ def _weighted_sum(
     """
     total_abs = 0.0
     numerator = None
+    present_any = None
     for name, df in factors.items():
         w = weights.get(name, 0.0)
         if abs(w) < 1e-10:
             continue
         total_abs += abs(w)
+        present = df.notna()
         contribution = (df * w).fillna(0.0)
         if numerator is None:
             numerator = contribution
+            present_any = present.copy()
         else:
             numerator = numerator.add(contribution, fill_value=0.0)
+            present_any = present_any | present.reindex_like(present_any).fillna(False)
 
     if numerator is None or total_abs < 1e-10:
         raise ValueError("No valid factors to combine")
 
-    return numerator / total_abs
+    result = numerator / total_abs
+    if present_any is not None:
+        result = result.where(present_any)
+    return result
 
 
 def combine_vote(

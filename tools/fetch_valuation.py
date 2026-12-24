@@ -41,22 +41,48 @@ def universe() -> list[str]:
     return sorted(path.stem for path in STOCKS.glob("*.parquet"))
 
 
+FETCH_TIMEOUT_SECONDS = 60.0
+
+
 def fetch(code: str) -> pd.DataFrame:
+    import threading
+
     import akshare as ak
 
     frames = []
     for indicator, column in (("市盈率(TTM)", "pe_ttm"), ("市净率", "pb_mrq")):
         last_error: Exception | None = None
         for attempt in (1, 2):
+            box: dict[str, object] = {}
+
+            def _call(ind: str = indicator) -> None:
+                try:
+                    box["df"] = ak.stock_zh_valuation_baidu(
+                        symbol=code, indicator=ind, period="全部",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    box["error"] = exc
+
+            worker = threading.Thread(target=_call, daemon=True)
+            worker.start()
+            worker.join(FETCH_TIMEOUT_SECONDS)
             try:
-                df = ak.stock_zh_valuation_baidu(
-                    symbol=code, indicator=indicator, period="全部",
-                )
-                if df is None or df.empty:
+                if worker.is_alive():
+                    raise TimeoutError(
+                        f"{indicator} exceeded {FETCH_TIMEOUT_SECONDS:.0f}s"
+                    )
+                if "error" in box:
+                    raise box["error"]  # type: ignore[misc]
+                df = box.get("df")
+                if not isinstance(df, pd.DataFrame) or df.empty:
                     raise ValueError("empty valuation frame")
                 series = df.rename(columns={"date": "date", "value": column})
                 series = series[["date", column]].copy()
                 series["date"] = pd.to_datetime(series["date"]).dt.normalize()
+                series[column] = pd.to_numeric(series[column], errors="coerce")
+                series = series.dropna(subset=["date"]).drop_duplicates(
+                    subset=["date"], keep="last",
+                )
                 frames.append(series.set_index("date"))
                 break
             except Exception as exc:  # noqa: BLE001
@@ -75,27 +101,52 @@ def atomic_write_parquet(frame: pd.DataFrame, path: Path) -> None:
     temporary.replace(path)
 
 
+def atomic_write_text(text: str, path: Path) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
 def refresh_asset(code: str, frame: pd.DataFrame, today: dt.date) -> int:
     frame = frame[frame.index.date <= today]
+    frame = frame[~frame.index.duplicated(keep="last")].sort_index()
     path = PER_ASSET / f"{code}.parquet"
     if path.is_file():
         existing = pd.read_parquet(path)
         existing["date"] = pd.to_datetime(existing["date"]).dt.normalize()
-        latest = existing["date"].max()
-        frame = frame[frame.index > latest]
-        if frame.empty:
+        existing_idx = existing.set_index("date").sort_index()
+        existing_idx = existing_idx[~existing_idx.index.duplicated(keep="last")]
+        latest = existing_idx.index.max()
+        new_dates = frame[frame.index > latest]
+        # Also backfill missing (NaN) columns on already-recorded dates without
+        # ever overwriting an existing non-null observation (fixes late-arriving
+        # PE/PB single-indicator vendor rows).
+        overlap = frame.index.intersection(existing_idx.index)
+        backfilled = 0
+        if len(overlap):
+            for col in ("pe_ttm", "pb_mrq"):
+                if col not in existing_idx.columns or col not in frame.columns:
+                    continue
+                missing_mask = existing_idx.loc[overlap, col].isna() & frame.loc[overlap, col].notna()
+                if missing_mask.any():
+                    fill_dates = overlap[missing_mask.to_numpy()]
+                    existing_idx.loc[fill_dates, col] = frame.loc[fill_dates, col]
+                    backfilled += int(len(fill_dates))
+        if new_dates.empty and backfilled == 0:
             return 0
-        combined = pd.concat(
-            [existing.set_index("date"), frame],
-        ).sort_index()
+        combined = pd.concat([existing_idx, new_dates]).sort_index()
         combined = combined[~combined.index.duplicated(keep="last")]
         combined = combined.reset_index()
         combined["asset"] = code
+        atomic_write_parquet(combined, path)
+        return int(len(new_dates) + backfilled)
     else:
+        if frame.empty:
+            return 0
         combined = frame.reset_index()
         combined["asset"] = code
-    atomic_write_parquet(combined, path)
-    return len(frame)
+        atomic_write_parquet(combined, path)
+        return int(len(frame))
 
 
 def rebuild_merged() -> int:
@@ -117,8 +168,11 @@ def rebuild_merged() -> int:
 
 
 def vintage_days(today: dt.date) -> dict[str, int]:
+    allowed = set(universe())
     latest = {}
     for path in sorted(PER_ASSET.glob("*.parquet")):
+        if path.name.endswith(".tmp") or (allowed and path.stem not in allowed):
+            continue
         frame = pd.read_parquet(path, columns=["date"])
         if frame.empty:
             continue
@@ -131,6 +185,9 @@ def main() -> int:
     parser.add_argument("--codes", default="", help="comma-separated subset for a smoke test")
     args = parser.parse_args()
     codes = args.codes.split(",") if args.codes else universe()
+    if not codes:
+        log("ERROR: valuation universe is empty")
+        return 2
     today = dt.date.today()
     PER_ASSET.mkdir(parents=True, exist_ok=True)
 
@@ -152,7 +209,7 @@ def main() -> int:
     total_rows = rebuild_merged()
     vintage = vintage_days(today)
     median_vintage = pd.Series(list(vintage.values())).median() if vintage else None
-    (OUT / "vintage.json").write_text(json.dumps({
+    atomic_write_text(json.dumps({
         "refreshed_at": dt.datetime.now().isoformat(timespec="seconds"),
         "assets": len(vintage),
         "appended_rows": appended,
@@ -160,7 +217,7 @@ def main() -> int:
         "max_vintage_days": max(vintage.values()) if vintage else None,
         "vintage": vintage,
         "failed": failed,
-    }, indent=2), encoding="utf-8")
+    }, indent=2), OUT / "vintage.json")
     log(f"merged rows={total_rows} median_vintage={median_vintage} "
         f"max={max(vintage.values()) if vintage else None}")
 
