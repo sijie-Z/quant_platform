@@ -868,3 +868,121 @@ class TestSectorCapThroughTheWalkForwardChain:
             f"the cap did not bind: SEC0={float(totals.loc['SEC0']):.4f}"
         )
         assert abs(float(weights.sum()) - 1.0) <= 1e-6
+
+
+def _long_financials(prices: pd.DataFrame, *, extra_dates: bool = False) -> pd.DataFrame:
+    """Long financials table with the pipeline's (date, asset) MultiIndex."""
+    rng = np.random.default_rng(3)
+    dates = prices.index
+    if extra_dates:
+        dates = dates.union(pd.DatetimeIndex([
+            prices.index[0] - pd.Timedelta(days=1),
+            prices.index[-1] + pd.Timedelta(days=1),
+        ]))
+    index = pd.MultiIndex.from_product(
+        [dates, prices.columns], names=["date", "asset"],
+    )
+    return pd.DataFrame(
+        {
+            "market_cap": rng.uniform(1e9, 5e11, len(index)),
+            "pb_ratio": rng.uniform(0.5, 5.0, len(index)),
+        },
+        index=index,
+    )
+
+
+class TestFinancialsWindowSlicing:
+    """Financials must be cut to the fold's full backtest window the same
+    way ``prices`` is.
+
+    A long (date, asset) MultiIndex table is one row per asset-day, so
+    ``financials.iloc[full_sl]`` kept the first N rows (a fraction of one
+    date's cross-section) instead of the fold's dates. Wide (date x asset)
+    panels keep the positional slice.
+    """
+
+    @staticmethod
+    def _capture_financials(monkeypatch):
+        captured = []
+        real_run = BacktestEngine.run
+
+        def spy(self, **kwargs):
+            captured.append((kwargs.get("financials"), kwargs.get("prices")))
+            return real_run(self, **kwargs)
+
+        monkeypatch.setattr(BacktestEngine, "run", spy)
+        return captured
+
+    @staticmethod
+    def _run(validator, panel, financials):
+        signal, prices, ret, bench, sector_map, _ = panel
+        return validator.run(
+            signal=signal, prices=prices, returns=ret,
+            benchmark_returns=bench, sector_map=sector_map,
+            financials=financials,
+            engine_kwargs={
+                "benchmark": "market_cap_weight",
+                "optimizer": "equal_weight",
+                "initial_capital": 10_000_000,
+            },
+        )
+
+    def test_long_multiindex_financials_are_sliced_by_date_window(self, monkeypatch):
+        panel = _panel(n_dates=600, n_assets=10, seed=23)
+        signal, prices, *_ = panel
+        financials = _long_financials(prices, extra_dates=True)
+        captured = self._capture_financials(monkeypatch)
+        validator = WalkForwardValidator(
+            train_period=300, test_period=20, step_size=260,
+            n_folds=2, mode="rolling",
+        )
+
+        result = self._run(validator, panel, financials)
+
+        assert len(captured) == 2, "expected one engine run per fold"
+        assert result["fold_metrics"], "no fold produced OOS metrics"
+        for fin, window_prices in captured:
+            window = window_prices.index
+            assert isinstance(fin.index, pd.MultiIndex)
+            assert list(fin.index.names) == ["date", "asset"]
+            dates = fin.index.get_level_values("date")
+            # Closed date range: both endpoints of the window are present.
+            assert dates.min() == window[0]
+            assert dates.max() == window[-1]
+            # Every date carries the full cross-section and nothing from
+            # outside the window leaked in (including the extra dates that
+            # sit just outside the price panel).
+            assert len(fin) == len(window) * len(prices.columns)
+            assert set(dates) == set(window)
+            assert dates.isin(window).all()
+        # Fold 2 starts >252 sessions in, so its window begins at
+        # prices.index[8] rather than at row 0.
+        assert captured[1][1].index[0] == prices.index[8]
+
+    @pytest.mark.parametrize("shape", ["plain", "unstacked"])
+    def test_wide_financials_are_still_sliced_positionally(self, monkeypatch, shape):
+        panel = _panel(n_dates=600, n_assets=10, seed=29)
+        signal, prices, *_ = panel
+        rng = np.random.default_rng(5)
+        cap = pd.DataFrame(
+            rng.uniform(1e9, 5e11, prices.shape),
+            index=prices.index, columns=prices.columns,
+        )
+        if shape == "plain":
+            financials = cap
+        else:
+            financials = pd.concat({"market_cap": cap, "pb_ratio": cap / 1e3}, axis=1)
+        captured = self._capture_financials(monkeypatch)
+        validator = WalkForwardValidator(
+            train_period=300, test_period=20, step_size=260,
+            n_folds=2, mode="rolling",
+        )
+
+        result = self._run(validator, panel, financials)
+
+        assert len(captured) == 2, "expected one engine run per fold"
+        assert result["fold_metrics"], "no fold produced OOS metrics"
+        for fin, window_prices in captured:
+            # Wide date-indexed panels keep the positional .iloc[full_sl].
+            assert isinstance(fin.index, pd.DatetimeIndex)
+            assert fin.index.equals(window_prices.index)
