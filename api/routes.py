@@ -2317,7 +2317,7 @@ def _run_sweep(req: SweepRequest) -> SweepResult:
             config.universe.n_stocks = n_stocks
             prices, returns, benchmark, metadata, financials, turnover = _load_data(config, use_tushare=False)
             processed_factors, _ic_results, sector_map, fin_unstacked = _compute_factors(
-                prices, returns, financials, metadata, turnover)
+                prices, returns, financials, metadata, turnover, config=config)
             signal = _generate_signal(config, processed_factors, returns)
             bt_results = _run_backtest(
                 config, signal, prices, returns, benchmark,
@@ -2438,6 +2438,21 @@ _holdings_data: dict[str, Any] = {}
 # baostock queries against a module-global login session.
 _live_portfolio_slots = threading.BoundedSemaphore(1)
 _LIVE_PORTFOLIO_DEADLINE = 30.0
+
+# baostock's login session is module-global (login/logout swap shared socket
+# state), so every endpoint that drives it -- live portfolio, health probe and
+# single-stock quote -- must serialize on this one lock, and log out in a
+# `finally` so an error mid-query cannot leave the session open for the next
+# request (or leave another request's session closed).
+_baostock_lock = threading.Lock()
+
+
+def _baostock_logout(bs) -> None:
+    """Log out of the shared baostock session; cleanup must never raise."""
+    try:
+        bs.logout()
+    except Exception:
+        logger.debug("Baostock logout failed", exc_info=True)
 
 
 def _parse_holdings_rows(rows: list) -> dict[str, Any]:
@@ -2562,10 +2577,6 @@ def _fetch_live_portfolio() -> dict:
 
         from quant_platform.data.providers.baostock_provider import _to_bs_code
 
-        lg = bs.login()
-        if lg.error_code != "0":
-            raise RuntimeError("baostock login failed")
-
         prices = {}
         preclose_prices = {}
         price_dates = {}
@@ -2578,37 +2589,43 @@ def _fetch_live_portfolio() -> dict:
 
         deadline = time.monotonic() + _LIVE_PORTFOLIO_DEADLINE
         deadline_hit = False
-        for code in codes[:100]:  # Limit to 100 stocks for speed
-            if time.monotonic() >= deadline:
-                deadline_hit = True
-                logger.warning(
-                    "Live portfolio price fetch hit the %.0fs deadline after "
-                    "%d/%d codes; returning partial data",
-                    _LIVE_PORTFOLIO_DEADLINE, len(prices), min(len(codes), 100),
-                )
-                break
-            bs_code = _to_bs_code(code)
+        with _baostock_lock:
             try:
-                rs = bs.query_history_k_data_plus(
-                    bs_code,
-                    "date,close,preclose",
-                    start_date=lookback, end_date=today,
-                    frequency="d", adjustflag="3",
-                )
-                last_row = None
-                while rs.error_code == "0" and rs.next():
-                    last_row = rs.get_row_data()
-                if last_row and len(last_row) >= 3:
-                    close = float(last_row[1]) if last_row[1] else 0
-                    preclose = float(last_row[2]) if last_row[2] else 0
-                    if close > 0:
-                        prices[code] = close
-                        preclose_prices[code] = preclose
-                        price_dates[code] = last_row[0]
-            except Exception:
-                continue
+                lg = bs.login()
+                if lg.error_code != "0":
+                    raise RuntimeError("baostock login failed")
 
-        bs.logout()
+                for code in codes[:100]:  # Limit to 100 stocks for speed
+                    if time.monotonic() >= deadline:
+                        deadline_hit = True
+                        logger.warning(
+                            "Live portfolio price fetch hit the %.0fs deadline after "
+                            "%d/%d codes; returning partial data",
+                            _LIVE_PORTFOLIO_DEADLINE, len(prices), min(len(codes), 100),
+                        )
+                        break
+                    bs_code = _to_bs_code(code)
+                    try:
+                        rs = bs.query_history_k_data_plus(
+                            bs_code,
+                            "date,close,preclose",
+                            start_date=lookback, end_date=today,
+                            frequency="d", adjustflag="3",
+                        )
+                        last_row = None
+                        while rs.error_code == "0" and rs.next():
+                            last_row = rs.get_row_data()
+                        if last_row and len(last_row) >= 3:
+                            close = float(last_row[1]) if last_row[1] else 0
+                            preclose = float(last_row[2]) if last_row[2] else 0
+                            if close > 0:
+                                prices[code] = close
+                                preclose_prices[code] = preclose
+                                price_dates[code] = last_row[0]
+                    except Exception:
+                        continue
+            finally:
+                _baostock_logout(bs)
 
         if not prices:
             raise HTTPException(
@@ -2872,9 +2889,13 @@ def baostock_health():
     """Check if baostock is accessible."""
     try:
         import baostock as bs
-        lg = bs.login()
-        ok = lg.error_code == "0"
-        bs.logout()
+
+        with _baostock_lock:
+            try:
+                lg = bs.login()
+                ok = lg.error_code == "0"
+            finally:
+                _baostock_logout(bs)
         return {"status": "ok" if ok else "error", "source": "baostock"}
     except Exception as e:
         # Short reason only: exception text can carry paths and library
@@ -2896,37 +2917,35 @@ def get_stock_realtime(code: str):
 
         from quant_platform.data.providers.baostock_provider import _to_bs_code
 
-        bs.login()
         bs_code = _to_bs_code(code.zfill(6))
         today = datetime.now().strftime("%Y-%m-%d")
 
-        rs = bs.query_history_k_data_plus(
-            bs_code,
-            "date,open,high,low,close,preclose,volume,amount,pctChg",
-            start_date=today, end_date=today,
-            frequency="d", adjustflag="3",
-        )
+        rows: list[list[str]] = []
+        with _baostock_lock:
+            try:
+                bs.login()
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,high,low,close,preclose,volume,amount,pctChg",
+                    start_date=today, end_date=today,
+                    frequency="d", adjustflag="3",
+                )
+                while rs.error_code == "0" and rs.next():
+                    rows.append(rs.get_row_data())
 
-        rows = []
-        while rs.error_code == "0" and rs.next():
-            rows.append(rs.get_row_data())
-
-        bs.logout()
-
-        if not rows:
-            # Try last trading day
-            from datetime import timedelta
-            yesterday = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
-            bs.login()
-            rs = bs.query_history_k_data_plus(
-                bs_code,
-                "date,open,high,low,close,preclose,volume,amount,pctChg",
-                start_date=yesterday, end_date=today,
-                frequency="d", adjustflag="3",
-            )
-            while rs.error_code == "0" and rs.next():
-                rows.append(rs.get_row_data())
-            bs.logout()
+                if not rows:
+                    # Try last trading day
+                    yesterday = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
+                    rs = bs.query_history_k_data_plus(
+                        bs_code,
+                        "date,open,high,low,close,preclose,volume,amount,pctChg",
+                        start_date=yesterday, end_date=today,
+                        frequency="d", adjustflag="3",
+                    )
+                    while rs.error_code == "0" and rs.next():
+                        rows.append(rs.get_row_data())
+            finally:
+                _baostock_logout(bs)
 
         if not rows:
             raise HTTPException(404, f"No data found for {code}")
@@ -3082,6 +3101,7 @@ def _run_walkforward(context: ResearchContext, params: dict) -> dict:
         stamp_tax=config.costs.stamp_tax,
         slippage=config.costs.slippage,
         slippage_model=config.costs.slippage_model,
+        impact_model=config.costs.impact_model,
     )
     constraints = PortfolioConstraints(
         long_only=config.portfolio.constraints.long_only,
@@ -3090,6 +3110,9 @@ def _run_walkforward(context: ResearchContext, params: dict) -> dict:
         max_turnover=config.portfolio.constraints.max_turnover,
         lot_size=config.portfolio.constraints.lot_size,
         risk_aversion=config.portfolio.risk_aversion,
+        transaction_cost_bps=config.portfolio.constraints.transaction_cost_bps,
+        turnover_penalty=config.portfolio.constraints.turnover_penalty,
+        max_participation=config.portfolio.constraints.max_participation,
     )
     engine_kwargs = {
         "initial_capital": config.backtest.initial_capital,
