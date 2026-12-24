@@ -89,7 +89,15 @@ def _resolve_param_path(config, key: str) -> str:
 
 
 def _apply_config_overrides(config, overrides: dict[str, Any]):
-    """Apply sweep overrides to a Config, resolving flat aliases first."""
+    """Apply sweep overrides to a Config, resolving flat aliases first.
+
+    The overridden configuration is validated with the same rules as
+    ``load_config`` (``quant_platform.utils.config.validate_config``) so a
+    sweep override cannot smuggle an out-of-range value (unknown optimizer,
+    non-positive capital, ...) into a worker process.
+    """
+    from quant_platform.utils.config import validate_config
+
     for key, value in overrides.items():
         path = _resolve_param_path(config, key)
         target = config
@@ -97,7 +105,7 @@ def _apply_config_overrides(config, overrides: dict[str, Any]):
         for part in parts[:-1]:
             target = getattr(target, part)
         setattr(target, parts[-1], value)
-    return config
+    return validate_config(config)
 
 
 def _compute_metrics(daily_returns: pd.Series) -> dict[str, float]:

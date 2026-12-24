@@ -23,6 +23,7 @@ much later in the pipeline.
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import typing
 from datetime import date as _date
@@ -373,6 +374,12 @@ def validate_config(config: Config) -> Config:
         float(strength) >= 0,
         f"config.data.synthetic.alpha_strength must be >= 0, got {strength!r}",
     )
+    staleness = data.max_staleness_days
+    _require(
+        isinstance(staleness, int) and not isinstance(staleness, bool)
+        and staleness >= 0,
+        f"config.data.max_staleness_days must be an integer >= 0, got {staleness!r}",
+    )
 
     # Factors
     _validate_factors(config.factors)
@@ -420,6 +427,27 @@ def validate_config(config: Config) -> Config:
         isinstance(c.lot_size, int) and not isinstance(c.lot_size, bool)
         and c.lot_size >= 1,
         f"config.portfolio.constraints.lot_size must be >= 1, got {c.lot_size!r}",
+    )
+    # R8 cost-aware optimizer bounds: invalid values used to load and only
+    # fail later inside PortfolioConstraints.__post_init__ (or be silently
+    # mishandled by callers that build the optimizer from a config object).
+    _require(
+        math.isfinite(float(c.transaction_cost_bps))
+        and float(c.transaction_cost_bps) >= 0.0,
+        "config.portfolio.constraints.transaction_cost_bps must be finite "
+        f"and >= 0, got {c.transaction_cost_bps!r}",
+    )
+    _require(
+        math.isfinite(float(c.turnover_penalty))
+        and float(c.turnover_penalty) >= 0.0,
+        "config.portfolio.constraints.turnover_penalty must be finite "
+        f"and >= 0, got {c.turnover_penalty!r}",
+    )
+    _require(
+        math.isfinite(float(c.max_participation))
+        and 0.0 <= float(c.max_participation) <= 1.0,
+        "config.portfolio.constraints.max_participation must be in [0, 1] "
+        f"(0 disables the cap), got {c.max_participation!r}",
     )
     cov = portfolio.covariance
     _require(

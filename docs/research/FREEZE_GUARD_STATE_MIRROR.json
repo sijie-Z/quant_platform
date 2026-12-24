@@ -1,0 +1,18 @@
+{
+  "targets": {
+    "docs/research/paper_track/forward_targets/turnover/target_2026-10-23.json": "bdfb3e7c814aa3b7",
+    "docs/research/paper_track/forward_targets/turnover/target_2026-10-30.json": "0f39ac68565c49ea",
+    "docs/research/paper_track/forward_targets/turnover/target_2026-11-30.json": "0a93e57b8555398f",
+    "docs/research/paper_track/forward_targets/ep_turnover/target_2026-10-23.json": "b4d49582459af14c",
+    "docs/research/paper_track/forward_targets/ep_turnover/target_2026-10-30.json": "7decd1768ea23acc",
+    "docs/research/paper_track/forward_targets/ep_turnover/target_2026-11-30.json": "a3e929d80e558cfb"
+  },
+  "docs/research/paper_track/forward_2026/nav.csv": {
+    "lines": 45,
+    "head_hash": "7de9f97a8e788e5cae22518f827d07dfdfc6ab56fee840d253b09ba1e4fcaef7"
+  },
+  "docs/research/paper_track/forward_2026_turnover/nav.csv": {
+    "lines": 45,
+    "head_hash": "e07087c11c9473fe87ddf23aa510112535939346930d880369016ee6d13ecf1b"
+  }
+}

@@ -77,6 +77,8 @@ from quant_platform.api.schemas import (
     SweepResult,
     TickDataResponse,
     TradeFlowResponse,
+    TradingOrderRequest,
+    TradingStartRequest,
     TurnoverItem,
     VWAPResponse,
     WalkForwardRequest,
@@ -1015,24 +1017,19 @@ async def websocket_endpoint(ws: WebSocket):
             await ws.close(code=1008)
             return
     else:
-        # With no token configured the HTTP guard limits trading/OMS/risk
-        # routes to loopback; the event stream carries the same information
-        # and must not be open to remote clients either.
+        # With no token configured the HTTP guard limits every API route to
+        # loopback; the event stream carries the same information and must
+        # not be open to remote clients either.
         host = ws.client.host if ws.client else ""
         # A DNS-rebound page connects from 127.0.0.1 but presents its own
         # Host/Origin; the HTTP guard rejects that, and the event stream must
         # apply the same rule (it carries order/risk/portfolio events).
-        from quant_platform.app import (
-            _host_is_allowed,
-            _host_is_loopback,
-            _scope_host,
-        )
+        # Token-less mode requires a loopback Host: QUANT_ALLOWED_HOSTS never
+        # relaxes it (it is only meaningful together with QUANT_API_TOKEN).
+        from quant_platform.app import _host_is_loopback, _scope_host
 
         host_header = _scope_host(ws.scope)
-        host_ok = _host_is_loopback(host_header)
-        if not host_ok and os.environ.get("QUANT_ALLOWED_HOSTS", "").strip():
-            host_ok = _host_is_allowed(host_header)
-        if host not in _LOOPBACK_HOSTS or not host_ok:
+        if host not in _LOOPBACK_HOSTS or not _host_is_loopback(host_header):
             await ws.close(code=1008)
             return
     global _ws_pending
@@ -2439,6 +2436,21 @@ _holdings_data: dict[str, Any] = {}
 _live_portfolio_slots = threading.BoundedSemaphore(1)
 _LIVE_PORTFOLIO_DEADLINE = 30.0
 
+# baostock's login session is module-global (login/logout swap shared socket
+# state), so every endpoint that drives it -- live portfolio, health probe and
+# single-stock quote -- must serialize on this one lock, and log out in a
+# `finally` so an error mid-query cannot leave the session open for the next
+# request (or leave another request's session closed).
+_baostock_lock = threading.Lock()
+
+
+def _baostock_logout(bs) -> None:
+    """Log out of the shared baostock session; cleanup must never raise."""
+    try:
+        bs.logout()
+    except Exception:
+        logger.debug("Baostock logout failed", exc_info=True)
+
 
 def _parse_holdings_rows(rows: list) -> dict[str, Any]:
     """Validate/normalize imported holdings (pandas work, off the loop)."""
@@ -2562,10 +2574,6 @@ def _fetch_live_portfolio() -> dict:
 
         from quant_platform.data.providers.baostock_provider import _to_bs_code
 
-        lg = bs.login()
-        if lg.error_code != "0":
-            raise RuntimeError("baostock login failed")
-
         prices = {}
         preclose_prices = {}
         price_dates = {}
@@ -2578,37 +2586,43 @@ def _fetch_live_portfolio() -> dict:
 
         deadline = time.monotonic() + _LIVE_PORTFOLIO_DEADLINE
         deadline_hit = False
-        for code in codes[:100]:  # Limit to 100 stocks for speed
-            if time.monotonic() >= deadline:
-                deadline_hit = True
-                logger.warning(
-                    "Live portfolio price fetch hit the %.0fs deadline after "
-                    "%d/%d codes; returning partial data",
-                    _LIVE_PORTFOLIO_DEADLINE, len(prices), min(len(codes), 100),
-                )
-                break
-            bs_code = _to_bs_code(code)
+        with _baostock_lock:
             try:
-                rs = bs.query_history_k_data_plus(
-                    bs_code,
-                    "date,close,preclose",
-                    start_date=lookback, end_date=today,
-                    frequency="d", adjustflag="3",
-                )
-                last_row = None
-                while rs.error_code == "0" and rs.next():
-                    last_row = rs.get_row_data()
-                if last_row and len(last_row) >= 3:
-                    close = float(last_row[1]) if last_row[1] else 0
-                    preclose = float(last_row[2]) if last_row[2] else 0
-                    if close > 0:
-                        prices[code] = close
-                        preclose_prices[code] = preclose
-                        price_dates[code] = last_row[0]
-            except Exception:
-                continue
+                lg = bs.login()
+                if lg.error_code != "0":
+                    raise RuntimeError("baostock login failed")
 
-        bs.logout()
+                for code in codes[:100]:  # Limit to 100 stocks for speed
+                    if time.monotonic() >= deadline:
+                        deadline_hit = True
+                        logger.warning(
+                            "Live portfolio price fetch hit the %.0fs deadline after "
+                            "%d/%d codes; returning partial data",
+                            _LIVE_PORTFOLIO_DEADLINE, len(prices), min(len(codes), 100),
+                        )
+                        break
+                    bs_code = _to_bs_code(code)
+                    try:
+                        rs = bs.query_history_k_data_plus(
+                            bs_code,
+                            "date,close,preclose",
+                            start_date=lookback, end_date=today,
+                            frequency="d", adjustflag="3",
+                        )
+                        last_row = None
+                        while rs.error_code == "0" and rs.next():
+                            last_row = rs.get_row_data()
+                        if last_row and len(last_row) >= 3:
+                            close = float(last_row[1]) if last_row[1] else 0
+                            preclose = float(last_row[2]) if last_row[2] else 0
+                            if close > 0:
+                                prices[code] = close
+                                preclose_prices[code] = preclose
+                                price_dates[code] = last_row[0]
+                    except Exception:
+                        continue
+            finally:
+                _baostock_logout(bs)
 
         if not prices:
             raise HTTPException(
@@ -2882,9 +2896,13 @@ def baostock_health():
     """Check if baostock is accessible."""
     try:
         import baostock as bs
-        lg = bs.login()
-        ok = lg.error_code == "0"
-        bs.logout()
+
+        with _baostock_lock:
+            try:
+                lg = bs.login()
+                ok = lg.error_code == "0"
+            finally:
+                _baostock_logout(bs)
         return {"status": "ok" if ok else "error", "source": "baostock"}
     except Exception as e:
         # Short reason only: exception text can carry paths and library
@@ -2906,37 +2924,35 @@ def get_stock_realtime(code: str):
 
         from quant_platform.data.providers.baostock_provider import _to_bs_code
 
-        bs.login()
         bs_code = _to_bs_code(code.zfill(6))
         today = datetime.now().strftime("%Y-%m-%d")
 
-        rs = bs.query_history_k_data_plus(
-            bs_code,
-            "date,open,high,low,close,preclose,volume,amount,pctChg",
-            start_date=today, end_date=today,
-            frequency="d", adjustflag="3",
-        )
+        rows: list[list[str]] = []
+        with _baostock_lock:
+            try:
+                bs.login()
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,high,low,close,preclose,volume,amount,pctChg",
+                    start_date=today, end_date=today,
+                    frequency="d", adjustflag="3",
+                )
+                while rs.error_code == "0" and rs.next():
+                    rows.append(rs.get_row_data())
 
-        rows = []
-        while rs.error_code == "0" and rs.next():
-            rows.append(rs.get_row_data())
-
-        bs.logout()
-
-        if not rows:
-            # Try last trading day
-            from datetime import timedelta
-            yesterday = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
-            bs.login()
-            rs = bs.query_history_k_data_plus(
-                bs_code,
-                "date,open,high,low,close,preclose,volume,amount,pctChg",
-                start_date=yesterday, end_date=today,
-                frequency="d", adjustflag="3",
-            )
-            while rs.error_code == "0" and rs.next():
-                rows.append(rs.get_row_data())
-            bs.logout()
+                if not rows:
+                    # Try last trading day
+                    yesterday = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
+                    rs = bs.query_history_k_data_plus(
+                        bs_code,
+                        "date,open,high,low,close,preclose,volume,amount,pctChg",
+                        start_date=yesterday, end_date=today,
+                        frequency="d", adjustflag="3",
+                    )
+                    while rs.error_code == "0" and rs.next():
+                        rows.append(rs.get_row_data())
+            finally:
+                _baostock_logout(bs)
 
         if not rows:
             raise HTTPException(404, f"No data found for {code}")
@@ -3092,6 +3108,7 @@ def _run_walkforward(context: ResearchContext, params: dict) -> dict:
         stamp_tax=config.costs.stamp_tax,
         slippage=config.costs.slippage,
         slippage_model=config.costs.slippage_model,
+        impact_model=config.costs.impact_model,
     )
     constraints = PortfolioConstraints(
         long_only=config.portfolio.constraints.long_only,
@@ -3100,6 +3117,9 @@ def _run_walkforward(context: ResearchContext, params: dict) -> dict:
         max_turnover=config.portfolio.constraints.max_turnover,
         lot_size=config.portfolio.constraints.lot_size,
         risk_aversion=config.portfolio.risk_aversion,
+        transaction_cost_bps=config.portfolio.constraints.transaction_cost_bps,
+        turnover_penalty=config.portfolio.constraints.turnover_penalty,
+        max_participation=config.portfolio.constraints.max_participation,
     )
     engine_kwargs = {
         "initial_capital": config.backtest.initial_capital,
@@ -4684,6 +4704,30 @@ for _topic in ["order.filled", "order.rejected", "portfolio.snapshot",
 _live_engine = None
 _trading_start_lock = threading.Lock()
 
+#: Allowed values for the server-side QMT trade mode.
+_QMT_MODES = frozenset({"sim", "live"})
+
+
+def _server_qmt_mode() -> str:
+    """QMT trade mode, decided server-side only.
+
+    The request body may no longer switch the broker to live. Live trading is
+    enabled by the operator through ``QUANT_QMT_MODE=live`` in the server
+    environment (``QMT_MODE`` is accepted as an alias); the default is
+    ``sim``. An unrecognised value fails closed instead of guessing.
+    """
+    raw = os.environ.get("QUANT_QMT_MODE", "")
+    if not raw.strip():
+        raw = os.environ.get("QMT_MODE", "")
+    mode = (raw or "sim").strip().lower()
+    if mode not in _QMT_MODES:
+        raise _internal_error(
+            500, "qmt_mode_misconfigured",
+            "Invalid server QMT mode configuration "
+            "(QUANT_QMT_MODE must be 'sim' or 'live')",
+        )
+    return mode
+
 
 def _get_live_engine():
     global _live_engine
@@ -4702,7 +4746,7 @@ def _rollback_engine_start(engine) -> None:
 
 
 @router.post("/trading/start")
-def trading_start(req: dict):
+def trading_start(req: TradingStartRequest):
     """Start the live trading engine with full core architecture.
 
     The whole start path is serialized by a module-level lock. Two concurrent
@@ -4714,13 +4758,18 @@ def trading_start(req: dict):
     state restore and the health check take a long window -- so a concurrent
     /trading/stop can always reach the engine being started.
     """
+    if not isinstance(req, TradingStartRequest):
+        # Direct Python callers may pass a plain dict; validate it with the
+        # same model FastAPI applies at the HTTP boundary.
+        req = TradingStartRequest.model_validate(req)
+    payload = req.model_dump()
     if not _trading_start_lock.acquire(blocking=False):
         raise HTTPException(
             status_code=409,
             detail="A trading engine start is already in progress.",
         )
     try:
-        return _start_live_engine(req)
+        return _start_live_engine(payload)
     finally:
         _trading_start_lock.release()
 
@@ -4799,12 +4848,17 @@ def _start_live_engine(req: dict) -> dict:
         # selecting the QMT broker raised TypeError and the endpoint returned
         # 500 on every attempt -- the live-trading path could not be started
         # through the API at all.
+        #
+        # The trade mode is operator configuration only: a body-supplied
+        # `mode="live"` is rejected by TradingStartRequest and the env decides
+        # here, so a compromised client cannot flip a sim broker to live.
+        qmt_mode = _server_qmt_mode()
         try:
             broker = QMTBroker(
                 account=req.get("account_id", ""),
                 server=os.environ.get("QMT_SERVER", "localhost:58610"),
                 password=os.environ.get("QMT_PASSWORD", ""),
-                mode=req.get("mode", "sim"),
+                mode=qmt_mode,
             )
         except Exception as e:
             # Missing xtquant / unreachable terminal is an availability
@@ -4933,16 +4987,20 @@ def trading_cycles():
 
 
 @router.post("/trading/order")
-def trading_manual_order(req: dict):
+def trading_manual_order(req: TradingOrderRequest):
     """Place a manual order."""
     engine = _get_live_engine()
     if not engine or not getattr(engine, "_running", False):
         raise HTTPException(400, "Engine not running")
+    if not isinstance(req, TradingOrderRequest):
+        # Direct Python callers may pass a plain dict; validate it like the
+        # HTTP boundary does.
+        req = TradingOrderRequest.model_validate(req)
     return engine.manual_order(
-        code=req.get("code", ""),
-        side=req.get("side", "buy"),
-        quantity=req.get("quantity", 100),
-        price=req.get("price", 0),
+        code=req.code,
+        side=req.side,
+        quantity=req.quantity,
+        price=req.price,
     )
 
 
@@ -5603,7 +5661,71 @@ def _barra_covariance_impl(req: BarraDecomposeRequest) -> BarraCovarianceRespons
 @router.post("/parallel/sweep", response_model=ParallelSweepResponse)
 def parallel_sweep(req: ParallelSweepRequest):
     """Run a parallel parameter sweep (bounded compute)."""
+    # Holdout discipline: a sweep selects/tunes parameters, so no grid cell's
+    # effective data window may touch the final-evaluation holdout. Refuse
+    # before a compute slot is taken, including data.start_date/end_date
+    # overrides supplied through base_overrides/param_grid. An empty holdout
+    # keeps the old behaviour unchanged.
+    try:
+        config = load_config(None)
+        holdout_violation = _parallel_sweep_holdout_violation(config, req)
+    except ValueError as exc:
+        # ConfigValidationError subclasses ValueError: a bad holdout window in
+        # the YAML must reach the client as a readable 422, not a 500.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if holdout_violation is not None:
+        raise HTTPException(status_code=422, detail=holdout_violation)
     return _run_bounded_compute(_parallel_sweep_impl, req)
+
+
+def _parallel_sweep_holdout_violation(
+    config, req: ParallelSweepRequest,
+) -> str | None:
+    """``sweep_guard_message`` over every grid cell's effective data window.
+
+    ``ParallelSweepRequest`` may override ``data.start_date``/``data.end_date``
+    in ``base_overrides`` or ``param_grid``; guarding only the unmodified
+    config would let a caller move the window onto the holdout.
+    """
+    import itertools
+    from collections.abc import Mapping
+    from types import SimpleNamespace
+
+    from quant_platform.backtest.distributed import PARAM_ALIASES
+
+    if isinstance(config, Mapping):
+        data = config.get("data")
+        research = config.get("research")
+        if isinstance(data, Mapping):
+            base_start = data.get("start_date", "")
+            base_end = data.get("end_date", "")
+        else:
+            base_start = getattr(data, "start_date", "")
+            base_end = getattr(data, "end_date", "")
+    else:
+        data = getattr(config, "data", None)
+        research = getattr(config, "research", None)
+        base_start = getattr(data, "start_date", "")
+        base_end = getattr(data, "end_date", "")
+    keys = list(req.param_grid.keys())
+    for combo in itertools.product(*req.param_grid.values()):
+        overrides = dict(req.base_overrides)
+        overrides.update(dict(zip(keys, combo, strict=False)))
+        start, end = base_start, base_end
+        for key, value in overrides.items():
+            canonical = PARAM_ALIASES.get(key, key)
+            if canonical == "data.start_date":
+                start = value
+            elif canonical == "data.end_date":
+                end = value
+        effective = SimpleNamespace(
+            data=SimpleNamespace(start_date=start, end_date=end),
+            research=research,
+        )
+        message = sweep_guard_message(effective)
+        if message is not None:
+            return message
+    return None
 
 
 def _parallel_sweep_impl(req: ParallelSweepRequest) -> ParallelSweepResponse:

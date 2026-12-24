@@ -327,9 +327,21 @@
 
 **哈希**：`docs/research/EVALUATION_SPEC_2026-11.md` → `dec82e658111bf00`（守卫 22 项全绿）。
 
-## 20. v4.1 —— 评估器四关落地与跨日死锁/计量缺陷修复（2026-12-24）
+## 20. 哈希对账与 B 类运维加固（2026-12-24）
 
-**触发**：全栈三路只读架构审计发现前向评估器与数据链存在 6 处未记录实现缺陷（均为缺陷修复与 v4.0 规范落地，**不改变策略定义、因子参数、组合约束、历史目标与已公布 `nav.csv` 净值**）。
+**哈希对账**（meta_freeze_guard 首次运行发现，manifest 文本缺 3 条 FROZEN 当前哈希；freeze_guard 的值是权威）：
+
+| 文件 | 当前哈希（sha256[:16]） |
+|---|---|
+| `tools/holdings_monitor.py` | `b8eaa49a71f3ca80`（腾讯行情回退改动后） |
+| `utils/numba_accelerator.py` | `8000a2cf969e598a` |
+| `tools/fetch_valuation.py` | `a286f5449fba5bc7` |
+
+**B 类任务包（不改冻结策略/台账）**：WP-1 新增 `tools/forward_cron_wrapper.py`（跨进程互斥锁 + 15:05 前拒跑 + `QUANT_EXCHANGE_HOLIDAYS` 门禁）、`tools/meta_freeze_guard.py`（守卫自身哈希 / market_impact 哈希 / manifest 一致性 / forward_targets 杂项扫描 / freeze_guard_state 镜像到 `docs/research/FREEZE_GUARD_STATE_MIRROR.json`）及 `tests/test_tools/test_meta_guards.py`（36 用例）。WP-2～WP-5 见对应提交。**冻结 22 项、6 个目标、2 份台账未改。**
+
+## 21. v4.1 —— A 类评估器四关落地与跨日死锁/计量缺陷修复（2026-12-24）
+
+**触发**：全栈三路只读架构审计发现前向评估器与数据链存在未记录实现缺陷（均为缺陷修复与 v4.0 规范落地，**不改变策略定义、因子参数、组合约束、历史目标与已公布 `nav.csv` 净值**）。
 
 **修复清单**：
 
@@ -348,7 +360,7 @@
    - `vintage_days()` 按股票池过滤并排除 `.tmp`；`vintage.json` 改为原子写；空股票池退出 2。
 4. **`tools/forward_realtime.py`**：
    - `book_snapshot()` 优先用 `value * (1 + spot["return"])` 消除昨日 VWAP 偏差与除权假暴跌，补透传 `target_as_of`/`execution_status`/`indicative_excess_vs_universe`；`spot_panel()` 加 60s 超时，`latest.json` 原子写。
-5. **补登记历史哈希**：补记提交 `b8e4c35`（2026-11-24）对 `tools/holdings_monitor.py` 的变更，哈希为 `b8eaa49a71f3ca80`（与 `freeze_guard.py` 一致）。
+5. **元守卫同步**：`tools/freeze_guard.py` 同步更新为 `693b880e83b4794f`，`tools/meta_freeze_guard.py` 同步更新 `EXPECTED_FREEZE_GUARD_HASH`。
 
 **v4.1 归一化哈希（sha256[:16]）**：
 
@@ -359,4 +371,4 @@
 | `tools/forward_update.py` | `df102972bf1d7ddd` |
 | `tools/fetch_valuation.py` | `6e5d9521484666b1` |
 | `tools/forward_realtime.py` | `c0c5f53665e57d01` |
-| `tools/holdings_monitor.py`（补登记） | `b8eaa49a71f3ca80` |
+| `tools/freeze_guard.py`（meta 钉住） | `693b880e83b4794f` |

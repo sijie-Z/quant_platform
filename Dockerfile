@@ -34,8 +34,12 @@ COPY requirements.txt .
 # Cache mount keeps pip's wheel cache across builds, so a retry after a
 # network hiccup only re-fetches the package that failed. The cache lives
 # outside the image, so the image stays lean.
+# Test-only packages (pytest*) are declared in the `dev` extra of
+# pyproject.toml, but requirements.txt is shared with CI, so strip them here
+# to keep the test toolchain out of the production image.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --retries 5 --timeout 60 -r requirements.txt
+    grep -vE '^pytest([-<>=!~]|$)' requirements.txt > /tmp/requirements-prod.txt \
+    && pip install --retries 5 --timeout 60 -r /tmp/requirements-prod.txt
 
 # Application code
 COPY . .
