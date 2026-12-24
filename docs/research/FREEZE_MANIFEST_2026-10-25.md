@@ -326,3 +326,15 @@
 **当前读数**：卡在 ②归因关——t(α)=1.08/1.02 < 1.5（alpha 未证明）；③ 勉强过（+0.50/+0.26pp）；④ 未开始。
 
 **哈希**：`docs/research/EVALUATION_SPEC_2026-11.md` → `dec82e658111bf00`（守卫 22 项全绿）。
+
+## 20. 哈希对账与 B 类运维加固（2026-12-24）
+
+**哈希对账**（meta_freeze_guard 首次运行发现，manifest 文本缺 3 条 FROZEN 当前哈希；freeze_guard 的值是权威）：
+
+| 文件 | 当前哈希（sha256[:16]） |
+|---|---|
+| `tools/holdings_monitor.py` | `b8eaa49a71f3ca80`（腾讯行情回退改动后） |
+| `utils/numba_accelerator.py` | `8000a2cf969e598a` |
+| `tools/fetch_valuation.py` | `a286f5449fba5bc7` |
+
+**B 类任务包（不改冻结策略/台账）**：WP-1 新增 `tools/forward_cron_wrapper.py`（跨进程互斥锁 + 15:05 前拒跑 + `QUANT_EXCHANGE_HOLIDAYS` 门禁）、`tools/meta_freeze_guard.py`（守卫自身哈希 / market_impact 哈希 / manifest 一致性 / forward_targets 杂项扫描 / freeze_guard_state 镜像到 `docs/research/FREEZE_GUARD_STATE_MIRROR.json`）及 `tests/test_tools/test_meta_guards.py`（36 用例）。WP-2～WP-5 见对应提交。**冻结 22 项、6 个目标、2 份台账未改。**
