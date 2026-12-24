@@ -44,7 +44,7 @@ _SWEEP_RANGES: dict[str, tuple[float, float]] = {
     "costs.stamp_tax": (0.0, 0.01),
     "costs.slippage": (0.0, 0.05),
 }
-_SWEEP_KEY_PART_RE = re.compile(r"[a-z_][a-z0-9_]*\Z")
+_SWEEP_KEY_PART_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
 _SWEEP_FORBIDDEN_KEY_PARTS = (
     "path", "dir", "file", "url", "dsn", "token", "password", "passwd",
     "secret", "credential", "provider", "cache", "host", "port", "proxy", "env",
@@ -162,6 +162,13 @@ def _validate_sweep_override(key: Any, value: Any) -> None:
 
 
 
+def _reject_bool_number(value: Any) -> Any:
+    """Reject ``bool`` for numeric fields (``True`` must not become 1)."""
+    if isinstance(value, bool):
+        raise ValueError("must be a number, not a boolean")
+    return value
+
+
 # --- Request schemas ---
 
 class RunRequest(BaseModel):
@@ -239,6 +246,63 @@ class SweepRequest(BaseModel):
                 f"sweep expands to {combinations} combinations; the maximum is 200"
             )
         return self
+
+
+class TradingOrderRequest(BaseModel):
+    """POST /api/trading/order body (manual order on the live engine).
+
+    Replaces the unvalidated ``req: dict``: invalid sides reached
+    ``OrderSide(side)`` (``ValueError`` -> 500), zero/negative quantities
+    reached the broker, and a non-positive price was only rejected after the
+    request passed validation. Defaults match the old ``dict.get`` fallbacks
+    so existing clients that omit ``side``/``quantity`` keep working.
+    """
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    code: str = Field(default="", max_length=32, description="Stock code")
+    side: Literal["buy", "sell"] = Field(default="buy", description="buy or sell")
+    quantity: int = Field(default=100, gt=0, description="Share quantity (> 0)")
+    price: float = Field(..., gt=0, description="Order price (> 0)")
+
+    _no_bool_numbers = field_validator("quantity", "price", mode="before")(
+        classmethod(lambda cls, v: _reject_bool_number(v))
+    )
+
+
+class TradingStartRequest(BaseModel):
+    """POST /api/trading/start body.
+
+    Replaces the unvalidated ``req: dict``. Unknown keys are preserved
+    (``extra="allow"``) so the route keeps rejecting body-supplied QMT
+    ``password``/``server`` with its explicit 422 and still reads
+    ``account_id``. A client-supplied ``mode="live"`` is refused: live trading
+    is enabled server-side only (``QUANT_QMT_MODE=live`` in the server
+    environment), never by a request body.
+    """
+
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+
+    broker: str = Field(default="simulated", max_length=32)
+    initial_cash: float = Field(default=1_000_000, gt=0)
+    n_stocks: int = Field(default=30, ge=1)
+    rebalance_interval: int = Field(default=300, ge=5)
+    account_id: str = Field(default="", max_length=64)
+    mode: str | None = Field(default=None, max_length=16)
+
+    _no_bool_numbers = field_validator(
+        "initial_cash", "n_stocks", "rebalance_interval", mode="before",
+    )(classmethod(lambda cls, v: _reject_bool_number(v)))
+
+    @field_validator("mode")
+    @classmethod
+    def _reject_client_live_mode(cls, value: str | None) -> str | None:
+        if value is not None and value.strip().lower() == "live":
+            raise ValueError(
+                "mode='live' cannot be requested by a client; live trading "
+                "is enabled server-side only via QUANT_QMT_MODE=live"
+            )
+        return value
 
 
 # --- Response schemas ---

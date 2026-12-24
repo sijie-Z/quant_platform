@@ -299,23 +299,51 @@ def test_testclient_bad_host_header_is_rejected(monkeypatch):
 
 
 def test_host_allowlist_env(monkeypatch):
+    """QUANT_ALLOWED_HOSTS applies only to token-protected deployments.
+
+    Without QUANT_API_TOKEN every Host check is loopback-only: a reverse-proxy
+    allowlist configured ahead of time used to admit non-loopback Hosts with
+    no token at all, bypassing the loopback-only gate. With a token the
+    allowlist is honoured and the token is still required.
+    """
+    import asyncio
+
     monkeypatch.delenv("QUANT_API_TOKEN", raising=False)
     monkeypatch.setenv("QUANT_ALLOWED_HOSTS", "only.example,*.corp.example")
     app = create_app(serve_frontend=False)
 
-    import asyncio
+    for host in ("only.example:8000", "desk.corp.example", "other.example"):
+        status, body = asyncio.run(_asgi_call(
+            app, host=host, path="/api/config", client=LOCAL,
+        ))
+        assert status == 403, host
+        assert b"default_config" not in body
 
-    ok, _ = asyncio.run(_asgi_call(
-        app, host="only.example:8000", path="/api/config", client=LOCAL,
+    # With a token configured the allowlist is honoured: allowlisted hosts
+    # pass the Host guard (then need the token); other hosts are rejected.
+    monkeypatch.setenv("QUANT_API_TOKEN", "secret")
+    tokened_app = create_app(serve_frontend=False)
+
+    no_token, _ = asyncio.run(_asgi_call(
+        tokened_app, host="only.example:8000", path="/api/config", client=LOCAL,
+    ))
+    assert no_token == 401
+
+    ok, body = asyncio.run(_asgi_call(
+        tokened_app, host="only.example:8000", path="/api/config", client=LOCAL,
+        token="secret",
     ))
     assert ok == 200
+    assert b"default_config" in body
 
     sub, _ = asyncio.run(_asgi_call(
-        app, host="desk.corp.example", path="/api/config", client=LOCAL,
+        tokened_app, host="desk.corp.example", path="/api/config", client=LOCAL,
+        token="secret",
     ))
     assert sub == 200
 
     denied, _ = asyncio.run(_asgi_call(
-        app, host="other.example", path="/api/config", client=LOCAL,
+        tokened_app, host="other.example", path="/api/config", client=LOCAL,
+        token="secret",
     ))
     assert denied == 403
