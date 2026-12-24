@@ -32,6 +32,9 @@ LIVE_DIRS = {
     "services", "regime_router",
 }
 LAB_DIRS = {"lab", "tools"}
+# Operational safety drill scripts that deliberately live in tools/ for operator
+# ergonomics but exclusively exercise the LIVE trading/broker/risk stack.
+LIVE_TOOLS = {"qmt_safety_drill.py"}
 PLATFORM_FILES = {"main.py", "app.py", "run_factor.py"}
 
 # All previously shared modules were moved to `shared/`; the whitelist is
@@ -46,6 +49,8 @@ def _layer(path: Path) -> str | None:
             return "platform"
         return None
     top = parts[0]
+    if top == "tools" and path.name in LIVE_TOOLS:
+        return "live"
     if top in CORE_DIRS:
         return "core"
     if top in LIVE_DIRS:

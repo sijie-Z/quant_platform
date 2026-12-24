@@ -55,23 +55,26 @@ class MomentumFactor(BaseFactor):
 
 
 class Momentum1M(MomentumFactor):
-    def __init__(self):
-        super().__init__(period=21, name="momentum_1m", skip=0)
+    # The fixed-period subclasses must accept an override: the YAML ships
+    # `params: {period: 21}` for every factor, and `cls(**params)` otherwise
+    # raised TypeError and fell back to defaults silently.
+    def __init__(self, period: int = 21):
+        super().__init__(period=period, name="momentum_1m", skip=0)
 
 
 class Momentum3M(MomentumFactor):
-    def __init__(self):
-        super().__init__(period=63, name="momentum_3m", skip=0)
+    def __init__(self, period: int = 63):
+        super().__init__(period=period, name="momentum_3m", skip=0)
 
 
 class Momentum6M(MomentumFactor):
-    def __init__(self):
-        super().__init__(period=126, name="momentum_6m", skip=0)
+    def __init__(self, period: int = 126):
+        super().__init__(period=period, name="momentum_6m", skip=0)
 
 
 class Momentum12M(MomentumFactor):
-    def __init__(self):
-        super().__init__(period=252, name="momentum_12m", skip=21)
+    def __init__(self, period: int = 252):
+        super().__init__(period=period, name="momentum_12m", skip=21)
 
 
 # ---------------------------------------------------------------------------
@@ -98,13 +101,13 @@ class VolatilityFactor(BaseFactor):
 
 
 class Volatility20D(VolatilityFactor):
-    def __init__(self):
-        super().__init__(period=20, name="volatility_20d")
+    def __init__(self, period: int = 20):
+        super().__init__(period=period, name="volatility_20d")
 
 
 class Volatility60D(VolatilityFactor):
-    def __init__(self):
-        super().__init__(period=60, name="volatility_60d")
+    def __init__(self, period: int = 60):
+        super().__init__(period=period, name="volatility_60d")
 
 
 # ---------------------------------------------------------------------------
@@ -177,10 +180,14 @@ class RSIFactor(BaseFactor):
         avg_loss = loss.rolling(self._period).mean()
 
         # Avoid division by zero
-        avg_loss = avg_loss.replace(0, np.nan)
-
-        rs = avg_gain / avg_loss
+        rs = avg_gain / avg_loss.replace(0, np.nan)
         rsi = 100 - 100 / (1 + rs)
+        # A window with no losses is RSI 100, not undefined. Turning the
+        # denominator into NaN silently removed strongly trending stocks from
+        # the cross-section; flat windows are neutral (50).
+        rsi = rsi.mask((avg_loss == 0) & (avg_gain > 0), 100.0)
+        rsi = rsi.mask((avg_gain == 0) & (avg_loss > 0), 0.0)
+        rsi = rsi.mask((avg_gain == 0) & (avg_loss == 0), 50.0)
         return rsi
 
 
@@ -262,11 +269,13 @@ class BreakoutIgnitionFactor(BaseFactor):
     Signals stocks experiencing an abnormal price move accompanied by
     abnormal volume — classic breakout pattern.
 
-    The factor is 1 (ignition detected) when:
-    1. Return z-score over past N days > threshold (return shock)
+    The factor is +1 (upside ignition) or -1 (downside ignition) when:
+    1. Return z-score over past N days exceeds the threshold in either
+       direction (return shock; the sign keeps the move's direction)
     2. Recent volume / average volume > threshold (volume shock)
 
-    This is a composite signal factor, not a rankable continuous factor.
+    It is 0.0 when the history is available and no ignition occurs, and NaN
+    while the return/volume windows are still warming up.
     """
 
     category = FactorCategory.TECHNICAL
@@ -311,10 +320,14 @@ class BreakoutIgnitionFactor(BaseFactor):
             # Use price change magnitude as volume proxy
             volume = prices.pct_change(fill_method=None).abs()
 
-        # Return shock: z-score of k-period return vs history
+        # Return shock: z-score of k-period return vs history.
+        # Compounded return in log space: rolling.apply(lambda: prod) ran once
+        # per asset per window (~42 s at the default panel size).
         ret = prices.pct_change(fill_method=None)
-        k_ret = ret.rolling(self._ret_win).apply(
-            lambda x: (1 + x).prod() - 1 if len(x) == self._ret_win else 0
+        k_ret = np.expm1(
+            np.log1p(ret).rolling(
+                self._ret_win, min_periods=self._ret_win,
+            ).sum()
         )
         ref_mean = k_ret.rolling(self._ref_win).mean()
         ref_std = k_ret.rolling(self._ref_win).std().replace(0, np.nan)
@@ -327,9 +340,14 @@ class BreakoutIgnitionFactor(BaseFactor):
         vol_ratio = vol_short_ma / vol_long_ma.replace(0, np.nan)
         vol_shock = vol_ratio >= self._vol_ratio
 
-        # Composite: both conditions must hold
-        ignition = (ret_shock & vol_shock).astype(float)
-        return ignition
+        # Composite: both conditions must hold. Keep the sign of the return
+        # shock so an upside breakout (+1) is distinguishable from a crash
+        # (-1) -- `abs(ret_z)` used to score both as +1.0. Before either
+        # window has produced a value the shock status is unknown, so keep
+        # NaN rather than reporting 0.0 ("no ignition").
+        valid = ret_z.notna() & vol_ratio.notna()
+        ignition = np.sign(ret_z) * (ret_shock & vol_shock).astype(float)
+        return ignition.where(valid)
 
 
 # ---------------------------------------------------------------------------
@@ -372,95 +390,119 @@ class MACDFactor(BaseFactor):
 # ---------------------------------------------------------------------------
 # K-Line candlestick features  (inspired by Qlib Alpha158)
 # ---------------------------------------------------------------------------
+#
+# D39: these factors used to fall back to an all-zero panel (or an unrelated
+# pct_change) when the caller omitted OHLC inputs.  The fallback silently fed
+# constant zeros into the alpha combination whenever the enabled-factor list
+# included candle factors but the caller passed only `turnover` (which is what
+# main._compute_factors does today).  Each factor now declares
+# `required_inputs` and refuses to compute without them.  main.py is another
+# wave's file: the required wiring is to pass adjusted open/high/low into
+# `_compute_factors` (see D:/tmp/_orchestrate/data_pipeline_fix_report.md).
+
+
+def _require_inputs(factor_name: str, required: tuple[str, ...], kwargs) -> None:
+    """Raise an actionable error when a declared OHLC input is missing."""
+    missing = [name for name in required if kwargs.get(name) is None]
+    if missing:
+        raise ValueError(
+            f"{factor_name} requires input(s) {list(required)} from the "
+            f"caller; missing {missing}. Pass adjusted open/high/low panels "
+            "(main._compute_factors currently passes only turnover). "
+            "Returning a placeholder panel would silently inject zeros or "
+            "noise into the alpha combination."
+        )
 
 
 class CandleMidpointFactor(BaseFactor):
     """KMID: (close - open) / open. Positive = green candle."""
     category = FactorCategory.TECHNICAL
+    required_inputs: tuple[str, ...] = ("open",)
 
     @property
     def name(self) -> str:
         return "kmid"
 
     def compute(self, prices, **kwargs):
-        o = kwargs.get("open")
+        _require_inputs(self.name, self.required_inputs, kwargs)
+        o = kwargs["open"]
         c = prices
-        if o is not None:
-            return (c - o) / o.replace(0, float("nan"))
-        return prices.pct_change(fill_method=None)
+        return (c - o) / o.replace(0, float("nan"))
 
 
 class CandleLengthFactor(BaseFactor):
     """KLEN: (high - low) / open. Intraday range."""
     category = FactorCategory.TECHNICAL
+    required_inputs: tuple[str, ...] = ("open", "high", "low")
 
     @property
     def name(self) -> str:
         return "klen"
 
     def compute(self, prices, **kwargs):
-        h = kwargs.get("high")
-        l = kwargs.get("low")
-        o = kwargs.get("open")
-        if h is not None and l is not None and o is not None:
-            return (h - l) / o.replace(0, float("nan"))
-        return prices.pct_change(fill_method=None).abs()
+        _require_inputs(self.name, self.required_inputs, kwargs)
+        h = kwargs["high"]
+        l = kwargs["low"]
+        o = kwargs["open"]
+        return (h - l) / o.replace(0, float("nan"))
 
 
 class CandleUpperShadowFactor(BaseFactor):
     """KUP: (high - max(open, close)) / open. Upper wick."""
     category = FactorCategory.TECHNICAL
+    required_inputs: tuple[str, ...] = ("open", "high")
 
     @property
     def name(self) -> str:
         return "kup"
 
     def compute(self, prices, **kwargs):
-        h = kwargs.get("high")
-        o = kwargs.get("open")
+        _require_inputs(self.name, self.required_inputs, kwargs)
+        h = kwargs["high"]
+        o = kwargs["open"]
         c = prices
-        if h is not None and o is not None:
-            import numpy as np
-            upper = h - np.maximum(o.values, c.values)
-            return pd.DataFrame(upper, index=prices.index, columns=prices.columns) / o.replace(0, float("nan"))
-        return pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
+        upper = h - np.maximum(o.values, c.values)
+        return pd.DataFrame(
+            upper, index=prices.index, columns=prices.columns
+        ) / o.replace(0, float("nan"))
 
 
 class CandleLowerShadowFactor(BaseFactor):
     """KLOW: (min(open, close) - low) / open. Lower wick."""
     category = FactorCategory.TECHNICAL
+    required_inputs: tuple[str, ...] = ("open", "low")
 
     @property
     def name(self) -> str:
         return "klow"
 
     def compute(self, prices, **kwargs):
-        l = kwargs.get("low")
-        o = kwargs.get("open")
+        _require_inputs(self.name, self.required_inputs, kwargs)
+        l = kwargs["low"]
+        o = kwargs["open"]
         c = prices
-        if l is not None and o is not None:
-            import numpy as np
-            lower = np.minimum(o.values, c.values) - l.values if hasattr(l, 'values') else (np.minimum(o, c) - l)
-            return pd.DataFrame(lower, index=prices.index, columns=prices.columns) / o.replace(0, float("nan"))
-        return pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
+        lower = np.minimum(o.values, c.values) - l.values
+        return pd.DataFrame(
+            lower, index=prices.index, columns=prices.columns
+        ) / o.replace(0, float("nan"))
 
 
 class CandleSoftnessFactor(BaseFactor):
     """KSFT: (2*close - high - low) / open. Close in range."""
     category = FactorCategory.TECHNICAL
+    required_inputs: tuple[str, ...] = ("open", "high", "low")
 
     @property
     def name(self) -> str:
         return "ksft"
 
     def compute(self, prices, **kwargs):
-        h = kwargs.get("high")
-        l = kwargs.get("low")
-        o = kwargs.get("open")
+        _require_inputs(self.name, self.required_inputs, kwargs)
+        h = kwargs["high"]
+        l = kwargs["low"]
+        o = kwargs["open"]
         c = prices
-        if h is not None and l is not None and o is not None:
-            return (2 * c - h - l) / o.replace(0, float("nan"))
-        return pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
+        return (2 * c - h - l) / o.replace(0, float("nan"))
 
 
 # ---------------------------------------------------------------------------
@@ -636,8 +678,10 @@ class PureVolatilityFactor(BaseFactor):
         ab = ret.mul(m, axis=0).rolling(self._window).sum()
 
         cov1 = (ab - a1.mul(b1, axis=0) / n) / (n - 1)
-        var0 = b2 / n - (b1 / n) ** 2
-        beta = cov1.div(var0.where(var0 > 1e-20), axis=0)
+        # Match the sample covariance's ddof; the old population variance
+        # overstated the OLS beta by n/(n-1).
+        var1 = (b2 - b1.pow(2) / n) / (n - 1)
+        beta = cov1.div(var1.where(var1 > 1e-20), axis=0)
 
         sum_r = a1.sub(beta.mul(b1, axis=0))
         sum_r2 = a2.sub(beta.mul(ab, axis=0) * 2.0).add(beta.pow(2).mul(b2, axis=0))
@@ -671,8 +715,22 @@ class PureVolatilityFactor(BaseFactor):
                 x = row_turn[common].values
                 if np.std(x) < 1e-10:
                     continue
-                beta = np.cov(y, x)[0, 1] / np.var(x)
-                resid = y - beta * x
+                # Cross-sectional OLS *with an intercept*:
+                #     y = alpha + beta * x + resid
+                # Demeaning both legs absorbs alpha = ybar - beta * xbar, so
+                # resid = yc - beta * xc is orthogonal to x and has zero
+                # mean. The old `y - beta * x` omitted the intercept and
+                # divided np.cov (ddof=1) by np.var (ddof=0), overstating
+                # beta by n/(n-1); use the same ddof for both moments.
+                yc = y - y.mean()
+                xc = x - x.mean()
+                n = len(common)
+                var_x = np.dot(xc, xc) / (n - 1)
+                if not np.isfinite(var_x) or var_x <= 0.0:
+                    continue
+                cov_xy = np.dot(xc, yc) / (n - 1)
+                beta = cov_xy / var_x
+                resid = yc - beta * xc
                 result.loc[date, common] = resid
 
             ivol = result
@@ -751,9 +809,13 @@ class MultiTimeframeResonanceFactor(BaseFactor):
     High resonance = daily, weekly, and monthly trends all point same direction.
     Low resonance = timeframes conflict, choppy price action expected.
 
-    Score [0, 1]:
-      1.0 = perfect alignment (all 3 timeframes bullish or bearish)
-      0.0 = complete conflict (daily and monthly opposite)
+    Score in [-1, 1]: the sign is the direction of the alignment (bullish
+    positive, bearish negative); magnitude is the agreement strength:
+      +1.0 / -1.0 = all 3 timeframes aligned (bullish / bearish)
+      +0.7 / -0.7 = 2 timeframes aligned, 1 flat
+      +0.3 / -0.3 = net 1 timeframe aligned
+       0.0        = complete conflict
+    Values are NaN while the moving-average slopes are still warming up.
     """
     category = FactorCategory.TECHNICAL
 
@@ -778,30 +840,37 @@ class MultiTimeframeResonanceFactor(BaseFactor):
         monthly_ma = prices.rolling(120).mean()
         monthly_slope = (monthly_ma - monthly_ma.shift(30)) / monthly_ma.shift(30).replace(0, float("nan"))
 
-        # Direction: 1 = bullish, -1 = bearish, 0 = flat
+        # Direction: 1 = bullish, -1 = bearish, 0 = flat. A slope that is
+        # still NaN (window warming up, or a missing price) stays NaN instead
+        # of being silently treated as a flat 0 direction.
         def _direction(slope: pd.DataFrame) -> pd.DataFrame:
-            d = pd.DataFrame(0.0, index=slope.index, columns=slope.columns)
+            d = pd.DataFrame(np.nan, index=slope.index, columns=slope.columns)
             d[slope > 0.001] = 1.0
             d[slope < -0.001] = -1.0
+            d[slope.notna() & (slope.abs() <= 0.001)] = 0.0
             return d
 
         d_dir = _direction(daily_slope)
         w_dir = _direction(weekly_slope)
         m_dir = _direction(monthly_slope)
 
-        # Resonance: how many timeframes agree
+        # Resonance: how many timeframes agree. NaN propagates from any
+        # undefined slope, so the warm-up stays NaN.
         agreement = d_dir + w_dir + m_dir
 
-        # Map to [0, 1] score
-        # 3 or -3 = all agree = 1.0
-        # 1 or -1 = 2 agree, 1 flat = 0.7
+        # Map the agreement magnitude to [0, 1], then apply its direction
+        # sign so an all-bearish alignment is negative instead of sharing
+        # the +1.0 assigned to an all-bullish one:
+        # ±3 = all agree = ±1.0
+        # ±2 = 2 agree, 1 flat = ±0.7
+        # ±1 = net 1 agree = ±0.3
         # 0 = conflict = 0.0
-        score = pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
-        score[agreement.abs() >= 3] = 1.0
-        score[agreement.abs() == 2] = 0.7
-        score[agreement.abs() == 1] = 0.3
+        magnitude = pd.DataFrame(0.0, index=prices.index, columns=prices.columns)
+        magnitude[agreement.abs() >= 3] = 1.0
+        magnitude[agreement.abs() == 2] = 0.7
+        magnitude[agreement.abs() == 1] = 0.3
 
-        return score
+        return np.sign(agreement) * magnitude
 
 def register_all():
     registry = get_registry()
