@@ -65,6 +65,17 @@ classifiers = [
 [project.scripts]
 quant = "quant_platform.main:main"
 
+[project.optional-dependencies]
+# Test toolchain — mirrors the `# Testing` block in requirements.txt. Kept
+# out of [project] dependencies (and stripped from the production Docker
+# image) so a runtime install does not pull pytest and its plugins.
+dev = [
+    "pytest==7.4.3",
+    "pytest-timeout==2.4.0",
+    "pytest-cov==7.1.0",
+    "pytest-asyncio==0.21.2",
+]
+
 [tool.setuptools]
 # The repo root IS the `quant_platform` package. Package it under that name
 # instead of installing its 46 subdirectories as top-level packages: the old
@@ -89,6 +100,7 @@ packages = [
     "quant_platform.config",
     "quant_platform.core",
     "quant_platform.core.protocols",
+    "quant_platform.daemon",
     "quant_platform.data",
     "quant_platform.data.providers",
     "quant_platform.execution",
@@ -110,6 +122,7 @@ packages = [
     "quant_platform.risk",
     "quant_platform.services",
     "quant_platform.shared",
+    "quant_platform.strategy",
     "quant_platform.trading",
     "quant_platform.utils",
     "quant_platform.utils.cyext",

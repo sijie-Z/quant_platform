@@ -38,6 +38,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from quant_core.sanitize import sanitize_cell
+
 logger = logging.getLogger(__name__)
 
 #: Time basis for new rows in ``pnl_history``/``sessions``/``events``
@@ -84,36 +86,15 @@ def _clamp_days(days, default: int = 30, maximum: int = 3650) -> int:
     return max(1, min(value, maximum))
 
 
-#: Control characters openpyxl-style exporters strip; kept in sync with
-#: ``compliance/exporter._ILLEGAL_XML_CHARS`` for the standalone fallback.
-_ILLEGAL_CELL_CHARS = {
-    code: None
-    for code in list(range(0x00, 0x09)) + [0x0B, 0x0C] + list(range(0x0E, 0x20))
-}
-_DANGEROUS_CELL_PREFIXES = frozenset("=+-@\t\r")
-
-
 def _sanitize_archive_cell(value):
     """Neutralize spreadsheet formula injection in retention archives.
 
     The retention CSV writer echoed stored values verbatim, so a symbol or
     error message beginning with ``=``/``+``/``-``/``@`` executed on open
-    (CWE-1236). Reuse the compliance exporter's neutralizer when it is
-    importable; the fallback mirrors it for standalone ``quant_core`` use.
+    (CWE-1236). Delegates to the shared ``quant_core.sanitize`` neutralizer
+    (also used by the compliance exporter).
     """
-    if not isinstance(value, str) or not value:
-        return value
-    try:
-        from quant_platform.compliance.exporter import _sanitize_cell
-
-        return _sanitize_cell(value)
-    except Exception:  # pragma: no cover - quant_core used without quant_platform
-        text = value.translate(_ILLEGAL_CELL_CHARS)
-        if not text:
-            return ""
-        if text[0] in _DANGEROUS_CELL_PREFIXES or ord(text[0]) < 0x20:
-            return "'" + text
-        return text
+    return sanitize_cell(value)
 
 
 @dataclass(frozen=True)
