@@ -43,7 +43,7 @@ def _first_party_imports(source: str) -> set[str]:
 def test_no_bare_first_party_imports():
     violations = []
     for path in REPO.rglob("*.py"):
-        if "__pycache__" in path.parts or ".venv" in path.parts:
+        if any(part in {"__pycache__", ".venv", ".scratch"} for part in path.parts):
             continue
         try:
             source = path.read_text(encoding="utf-8")

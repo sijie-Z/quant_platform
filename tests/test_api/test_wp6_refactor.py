@@ -80,8 +80,8 @@ def test_kill_switch_helper_toggles_monitor_off_event_loop():
     monitor = RiskMonitor()
     s1 = asyncio.run(toggle_kill_switch(monitor, True, reason="wp6 test", actor="test"))
     assert monitor.kill_switch_active is True
-    assert s1["kill_switch_active"] is True
+    assert s1["kill_switch"] is True
 
     s2 = asyncio.run(toggle_kill_switch(monitor, False, reason="wp6 reset", actor="test"))
     assert monitor.kill_switch_active is False
-    assert s2["kill_switch_active"] is False
+    assert s2["kill_switch"] is False

@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 def _apply_kill_switch(monitor, activate: bool, reason: str, actor: str) -> dict:
     if activate:
-        monitor.activate_kill_switch(reason=reason, actor=actor)
+        monitor.activate_kill_switch(reason, actor=actor)
     else:
         monitor.deactivate_kill_switch(reason=reason, actor=actor)
     return monitor.get_status()
