@@ -853,10 +853,12 @@ async def _shutdown_resources(api_routes, bus) -> None:
     # 3. Event bus: stop consumer loops. `stop()` cancels consumers and drops
     #    queued events by design (event_bus_v2); the timeout only bounds it.
     await _bounded_await("EventBus stop", bus.stop(), 5.0)
-    # 4. Close the process-wide SQLite connections (reopened lazily if the
-    #    store is used again in the same process, e.g. repeated lifespans).
+    # 4. Close the process-wide SQLite connections (only if already initialized,
+    #    so shutdown never lazily creates a fresh DB file).
     try:
-        api_routes._core_store.close()
+        store = vars(api_routes).get("_core_store")
+        if store is not None:
+            store.close()
     except Exception:
         log.exception("Store close failed")
     try:

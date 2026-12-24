@@ -2765,7 +2765,7 @@ async def create_order(order_req: dict):
     if len(strategy) > 64:
         raise HTTPException(422, "strategy is limited to 64 characters")
     # Pre-trade risk & kill-switch gate: OMS orders must not bypass RiskMonitor.
-    approved, breaches = _core_risk.check_pre_trade({
+    approved, breaches = _get_core_risk().check_pre_trade({
         "ticker": ticker,
         "side": side,
         "quantity": quantity,
@@ -4189,24 +4189,23 @@ async def get_risk_status():
 @router.post("/risk/kill-switch")
 async def activate_kill_switch(req: dict):
     """Activate or deactivate the kill switch."""
+    from quant_platform.api.routers.kill_switch import toggle_kill_switch
+
     monitor = _get_risk_monitor()
     action = req.get("action", "activate")
-
     if action == "activate":
-        monitor.activate_kill_switch(
-            req.get("reason", "Manual activation"), actor="api",
+        status = await toggle_kill_switch(
+            monitor, True, req.get("reason", "Manual activation"), actor="api",
         )
-        status = monitor.get_status()
         return {
             "status": "activated", "kill_switch": True,
             "persisted": bool(status.get("persisted", False)),
             "persist_error": bool(status.get("persist_error", False)),
         }
     elif action == "deactivate":
-        monitor.deactivate_kill_switch(
-            reason=req.get("reason", "Manual deactivation"), actor="api",
+        status = await toggle_kill_switch(
+            monitor, False, req.get("reason", "Manual deactivation"), actor="api",
         )
-        status = monitor.get_status()
         return {
             "status": "deactivated", "kill_switch": False,
             "persisted": bool(status.get("persisted", False)),
@@ -4663,7 +4662,7 @@ def data_quality_check(req: dict):
 
 
 # ---------------------------------------------------------------------------
-# Core Architecture (shared singletons)
+# Core Architecture (lazily initialized singletons — zero import-time disk I/O)
 # ---------------------------------------------------------------------------
 
 from quant_platform.core.audit import AuditLog
@@ -4672,30 +4671,91 @@ from quant_platform.core.state_machine import PortfolioStateMachine
 from quant_platform.core.store import Store
 from quant_platform.risk.circuit_breaker import RiskMonitor, get_risk_monitor
 
-_core_store = Store()
-_core_bus = get_event_bus()
-_core_sm = PortfolioStateMachine()
-_core_audit = AuditLog(_core_store, _core_bus)
-_core_sm.set_transition_callback(
-    lambda record: _core_audit.log_state_change(
-        record.from_state, record.to_state, record.reason,
-    )
-)
-_core_risk = get_risk_monitor()
-# S21: restore the persisted level/breaches/kill switch at startup and keep
-# every change durable. The key is tenant-scoped ('risk_state:default' here).
-try:
-    _core_risk.attach_persistence(
-        _core_store, tenant_id="default", audit=_core_audit, restore=True,
-    )
-except Exception:
-    logger.exception("Risk-state persistence setup failed")
+_core_init_lock = threading.Lock()
+_core_initialized = False
+_CORE_LAZY_ATTRS = frozenset({
+    "_core_store", "_core_bus", "_core_sm", "_core_audit", "_core_risk",
+})
 
-# Subscribe EventBus → WebSocket bridge for real-time push
-for _topic in ["order.filled", "order.rejected", "portfolio.snapshot",
-               "market.tick", "risk.status", "risk.kill_switch", "risk.order_blocked",
-               "engine.started", "engine.stopped", "system.error"]:
-    _core_bus.subscribe(_topic, _on_bus_event)
+
+def init_core_services() -> None:
+    """Idempotently initialize core Store/EventBus/StateMachine/Audit/Risk.
+
+    Called from FastAPI lifespan (via ``initialize_singletons``) or lazily on
+    first access. Importing ``quant_platform.api.routes`` alone performs zero
+    SQLite disk I/O and registers no global EventBus subscriptions.
+    """
+    global _core_initialized
+    if _core_initialized:
+        return
+    with _core_init_lock:
+        if _core_initialized:
+            return
+        g = globals()
+        if "_core_store" not in g:
+            g["_core_store"] = Store()
+        if "_core_bus" not in g:
+            g["_core_bus"] = get_event_bus()
+        if "_core_sm" not in g:
+            g["_core_sm"] = PortfolioStateMachine()
+        if "_core_audit" not in g:
+            g["_core_audit"] = AuditLog(g["_core_store"], g["_core_bus"])
+        g["_core_sm"].set_transition_callback(
+            lambda record: _get_core_audit().log_state_change(
+                record.from_state, record.to_state, record.reason,
+            )
+        )
+        if "_core_risk" not in g:
+            g["_core_risk"] = get_risk_monitor()
+        try:
+            g["_core_risk"].attach_persistence(
+                g["_core_store"], tenant_id="default",
+                audit=g["_core_audit"], restore=True,
+            )
+        except Exception:
+            logger.exception("Risk-state persistence setup failed")
+
+        for _topic in [
+            "order.filled", "order.rejected", "portfolio.snapshot",
+            "market.tick", "risk.status", "risk.kill_switch",
+            "risk.order_blocked", "engine.started", "engine.stopped",
+            "system.error",
+        ]:
+            g["_core_bus"].subscribe(_topic, _on_bus_event)
+        _core_initialized = True
+
+
+def _get_core_attr(name: str):
+    g = globals()
+    if name not in g:
+        init_core_services()
+    return g[name]
+
+
+def _get_core_store():
+    return _get_core_attr("_core_store")
+
+
+def _get_core_bus():
+    return _get_core_attr("_core_bus")
+
+
+def _get_core_sm():
+    return _get_core_attr("_core_sm")
+
+
+def _get_core_audit():
+    return _get_core_attr("_core_audit")
+
+
+def _get_core_risk():
+    return _get_core_attr("_core_risk")
+
+
+def __getattr__(name: str):
+    if name in _CORE_LAZY_ATTRS:
+        return _get_core_attr(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---------------------------------------------------------------------------
 # Live Trading Engine
@@ -4874,8 +4934,11 @@ def _start_live_engine(req: dict) -> dict:
     # risk state must survive an engine restart, and the Monitor dashboard's
     # kill switch must reach whichever engine is running. See ADR-0003 and
     # risk.circuit_breaker.get_risk_monitor().
+    init_core_services()
+    store = _get_core_store()
+    bus = _get_core_bus()
     _core_sm = PortfolioStateMachine()
-    _core_audit = AuditLog(_core_store, _core_bus)
+    _core_audit = AuditLog(store, bus)
     # Audit state transitions: the callback is optional and was never wired.
     _core_sm.set_transition_callback(
         lambda record: _core_audit.log_state_change(
@@ -4886,8 +4949,8 @@ def _start_live_engine(req: dict) -> dict:
 
     engine = LiveTradingEngine(
         broker=broker,
-        store=_core_store,
-        bus=_core_bus,
+        store=store,
+        bus=bus,
         state_machine=_core_sm,
         audit=_core_audit,
         risk_monitor=_core_risk,
@@ -5126,7 +5189,7 @@ async def core_events(topic: str = "", limit: int = 50):
     """Get event bus history (bounded; the ring buffer holds 100k events)."""
     limit = _bounded_limit(limit, default=50, maximum=1000)
     events = await run_in_threadpool(
-        _core_bus.get_history, topic=topic, limit=limit,
+        _get_core_bus().get_history, topic=topic, limit=limit,
     )
     # The global ring carries every tenant's audit payloads. Serve those via
     # /api/core/audit (tenant-filtered) instead of leaking them here.
@@ -5141,7 +5204,7 @@ async def core_events(topic: str = "", limit: int = 50):
 @router.get("/core/events/metrics")
 async def core_events_metrics():
     """Get event bus metrics (publish counts, subscriber counts)."""
-    return await run_in_threadpool(_core_bus.get_metrics)
+    return await run_in_threadpool(_get_core_bus().get_metrics)
 
 
 @router.get("/core/store/stats")
@@ -5151,7 +5214,7 @@ async def core_store_stats(
     """Get SQLite store statistics for one tenant (explicit ``all_tenants``
     is loopback-only)."""
     tenant = _resolve_tenant(request, tenant_id, all_tenants)
-    stats = await run_in_threadpool(_core_store.get_stats, tenant_id=tenant)
+    stats = await run_in_threadpool(_get_core_store().get_stats, tenant_id=tenant)
     return {**stats, "tenant_id": tenant or "all", "all_tenants": not tenant}
 
 
@@ -5166,7 +5229,7 @@ async def core_store_orders(
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "orders": await run_in_threadpool(
-            _core_store.get_orders, status=status, code=code, limit=limit,
+            _get_core_store().get_orders, status=status, code=code, limit=limit,
             tenant_id=tenant,
         ),
     }
@@ -5183,7 +5246,7 @@ async def core_store_trades(
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "trades": await run_in_threadpool(
-            _core_store.get_trades, code=code, limit=limit, tenant_id=tenant,
+            _get_core_store().get_trades, code=code, limit=limit, tenant_id=tenant,
         ),
     }
 
@@ -5199,7 +5262,7 @@ async def core_store_pnl(
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "history": await run_in_threadpool(
-            _core_store.get_pnl_history, days=days, tenant_id=tenant,
+            _get_core_store().get_pnl_history, days=days, tenant_id=tenant,
         ),
     }
 
@@ -5215,7 +5278,7 @@ async def core_store_signals(
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "signals": await run_in_threadpool(
-            _core_store.get_signals, consumed=consumed, limit=limit,
+            _get_core_store().get_signals, consumed=consumed, limit=limit,
             tenant_id=tenant,
         ),
     }
@@ -5227,15 +5290,13 @@ async def core_store_sessions(
     tenant_id: str = "", all_tenants: bool = False,
 ):
     """Get trading session history for one tenant."""
-    # The store re-clamps too; this makes limit=-1 / 0 / 1e9 explicit at the
-    # API boundary (SQLite treats LIMIT -1 as unlimited).
     limit = _bounded_limit(limit, default=20, maximum=1000)
     tenant = _resolve_tenant(request, tenant_id, all_tenants)
     return {
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "sessions": await run_in_threadpool(
-            _core_store.get_sessions, limit=limit, tenant_id=tenant,
+            _get_core_store().get_sessions, limit=limit, tenant_id=tenant,
         ),
     }
 
@@ -5247,10 +5308,11 @@ async def core_state():
 
 
 def _core_state_payload() -> dict:
+    sm = _get_core_sm()
     return {
-        "current_state": _core_sm.state_str,
-        "state_duration": round(_core_sm.state_duration, 1),
-        "history": _core_sm.get_history(limit=50),
+        "current_state": sm.state_str,
+        "state_duration": round(sm.state_duration, 1),
+        "history": sm.get_history(limit=50),
     }
 
 
@@ -5266,7 +5328,7 @@ async def core_audit(
         "tenant_id": tenant or "all",
         "all_tenants": not tenant,
         "events": await run_in_threadpool(
-            _core_audit.get_recent, action=action, limit=limit,
+            _get_core_audit().get_recent, action=action, limit=limit,
             tenant_id=tenant,
         ),
     }
@@ -5275,25 +5337,23 @@ async def core_audit(
 @router.get("/core/risk")
 async def core_risk():
     """Get current risk monitor status."""
-    return await run_in_threadpool(_core_risk.get_status)
+    return await run_in_threadpool(_get_core_risk().get_status)
 
 
 @router.post("/core/risk/kill-switch")
 async def core_risk_kill_switch(req: dict):
     """Activate or deactivate the kill switch."""
-    activate = req.get("activate", True)
-    if activate:
-        _core_risk.activate_kill_switch(
-            reason=req.get("reason", "Manual API activation"), actor="api",
-        )
-    else:
-        _core_risk.deactivate_kill_switch(
-            reason=req.get("reason", "Manual API deactivation"), actor="api",
-        )
-    status = _core_risk.get_status()
+    from quant_platform.api.routers.kill_switch import toggle_kill_switch
+
+    risk = _get_core_risk()
+    activate = bool(req.get("activate", True))
+    default_reason = "Manual API activation" if activate else "Manual API deactivation"
+    status = await toggle_kill_switch(
+        risk, activate, reason=req.get("reason", default_reason), actor="api",
+    )
     return {
-        "kill_switch_active": _core_risk.kill_switch_active,
-        "risk_level": _core_risk.risk_level.value,
+        "kill_switch_active": risk.kill_switch_active,
+        "risk_level": risk.risk_level.value,
         "persisted": bool(status.get("persisted", False)),
         "persist_error": bool(status.get("persist_error", False)),
     }
@@ -5891,72 +5951,10 @@ async def _await_ws_provider_ready(provider) -> None:
         await asyncio.sleep(_QUOTE_READY_POLL)
 
 
-@router.get("/ws-quotes/start", include_in_schema=False)
-def ws_quotes_start_get():
-    """State-changing endpoint: GET is rejected so a link/img cannot start it.
+# WebSocket real-time quote routes live in api/routers/ws_quotes.py (WP-6).
+from quant_platform.api.routers.ws_quotes import router as _ws_quotes_router
 
-    Without this stub the generic ``/ws-quotes/{code}`` route would swallow
-    ``GET /ws-quotes/start`` and start the provider while reporting a 404.
-    """
-    raise HTTPException(
-        status_code=405,
-        detail="Use POST /api/ws-quotes/start",
-        headers={"Allow": "POST"},
-    )
-
-
-@router.post("/ws-quotes/start")
-def ws_quotes_start():
-    """Start WebSocket quote provider."""
-    provider = _get_ws_provider()
-    provider.start()
-    return {"status": "started", **provider.stats}
-
-
-@router.get("/ws-quotes/stop", include_in_schema=False)
-def ws_quotes_stop_get():
-    """State-changing endpoint: GET is rejected (see ``ws_quotes_start_get``)."""
-    raise HTTPException(
-        status_code=405,
-        detail="Use POST /api/ws-quotes/stop",
-        headers={"Allow": "POST"},
-    )
-
-
-@router.post("/ws-quotes/stop")
-def ws_quotes_stop():
-    """Stop WebSocket quote provider."""
-    provider = _get_ws_provider()
-    provider.stop()
-    return {"status": "stopped", **provider.stats}
-
-
-@router.get("/ws-quotes/stats", response_model=WebSocketStatsResponse)
-async def ws_quotes_stats():
-    """Get WebSocket provider statistics."""
-    provider = _get_ws_provider()
-    stats = provider.stats
-    return WebSocketStatsResponse(**stats)
-
-
-@router.get("/ws-quotes/{code}", response_model=RealtimeQuoteResponse)
-async def ws_quote_by_code(code: str):
-    """Get real-time quote for a single stock."""
-    provider = _get_ws_provider()
-    await _await_ws_provider_ready(provider)
-    quote = provider.get_quote(code)
-    if not quote:
-        raise HTTPException(404, f"No quote for {code}")
-    return RealtimeQuoteResponse(**quote.to_dict())
-
-
-@router.get("/ws-quotes", response_model=list[RealtimeQuoteResponse])
-async def ws_all_quotes():
-    """Get all cached real-time quotes."""
-    provider = _get_ws_provider()
-    await _await_ws_provider_ready(provider)
-    quotes = provider.get_all_quotes()
-    return [RealtimeQuoteResponse(**q.to_dict()) for q in quotes.values()]
+router.include_router(_ws_quotes_router)
 
 
 # ──────────────────────────────────────────────
@@ -6186,9 +6184,10 @@ def initialize_singletons() -> None:
     """Construct the critical lazy singletons at startup, under the lock.
 
     First-use races used to be possible from both the loop and AnyIO worker
-    threads; creating the OMS and risk monitor up front means request handlers
-    only ever read an already-initialized object.
+    threads; creating the OMS, risk monitor and core services up front means
+    request handlers only ever read already-initialized objects.
     """
+    init_core_services()
     _get_oms()
     _get_risk_monitor()
 

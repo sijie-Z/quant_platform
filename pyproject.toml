@@ -95,6 +95,7 @@ packages = [
     "quant_platform.agent",
     "quant_platform.alpha",
     "quant_platform.api",
+    "quant_platform.api.routers",
     "quant_platform.backtest",
     "quant_platform.compliance",
     "quant_platform.config",
