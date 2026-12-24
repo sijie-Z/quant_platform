@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from quant_platform.api import routes
 from quant_platform.app import create_app
 from quant_platform.core.audit import AuditLog
-from quant_platform.core.store import Store
+from quant_platform.core.store import Store, exchange_now_iso
 
 
 class _RemoteClient:
@@ -51,7 +51,7 @@ def _seed(store: Store, tenant: str) -> None:
     })
     store.save_pnl_snapshot({
         "tenant_id": tenant, "total_equity": 100.0, "cash": 50.0,
-        "market_value": 50.0, "timestamp": "2026-10-01T15:00:00",
+        "market_value": 50.0, "timestamp": exchange_now_iso(),
     })
     store.save_session({
         "session_id": f"session-{tenant}", "tenant_id": tenant,

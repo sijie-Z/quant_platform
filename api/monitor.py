@@ -18,6 +18,7 @@ import warnings
 from collections import OrderedDict
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -124,7 +125,23 @@ class RiskOverviewResponse(BaseModel):
         "",
         description="Why factor exposures are unavailable, when they are",
     )
-    sector_concentration: dict[str, float] = Field(default_factory=dict, description="Top sector weights")
+    sector_concentration: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Top-5 concentration weights. The classification behind the keys "
+            "is reported by sector_concentration_basis: real CSRC industry "
+            "when the baostock industry cache is available, else the "
+            "code-prefix listing board."
+        ),
+    )
+    sector_concentration_basis: str = Field(
+        "",
+        description=(
+            "Classification of sector_concentration keys: 'industry' "
+            "(baostock query_stock_industry cache), 'board' (code-prefix "
+            "listing board fallback -- NOT an industry), or '' (no positions)"
+        ),
+    )
     current_drawdown: float = Field(0.0, description="Current drawdown %")
     volatility: float = Field(0.0, description="Annualized volatility")
     var_95: float = Field(0.0, description="95% VaR")
@@ -424,16 +441,26 @@ def _compute_risk_overview() -> RiskOverviewResponse:
             if positions:
                 total_mv = sum(p.get("market_value", 0) for p in positions)
                 if total_mv > 0:
-                    # Sector concentration (simplified: group by first digit of code)
+                    # Real CSRC industry from the local baostock cache when
+                    # available; otherwise fall back to the code-prefix board
+                    # split and label the payload `board` so boards are never
+                    # presented as industries.
+                    industry_map = _load_industry_map()
                     sectors: dict[str, float] = {}
                     for p in positions:
-                        code = p.get("code", "")
-                        sector = _code_to_sector(code)
+                        code = _normalize_stock_code(p.get("code", ""))
+                        if industry_map:
+                            sector = industry_map.get(code, _UNCLASSIFIED_SECTOR)
+                        else:
+                            sector = _code_to_sector(code)
                         weight = p.get("market_value", 0) / total_mv
                         sectors[sector] = sectors.get(sector, 0) + weight
                     # Top 5 sectors
                     sorted_sectors = sorted(sectors.items(), key=lambda x: -x[1])[:5]
                     result.sector_concentration = {k: round(v, 4) for k, v in sorted_sectors}
+                    result.sector_concentration_basis = (
+                        "industry" if industry_map else "board"
+                    )
 
             # Compute VaR from P&L history
             pnl = store.get_pnl_history(days=60)
@@ -1112,9 +1139,72 @@ async def monitor_kill_switch(req: KillSwitchRequest):
 
 # ── Helpers ──
 
+# Local, read-only cache written by the baostock provider
+# (``query_stock_industry``). The monitor never triggers a login itself.
+_INDUSTRY_CACHE_DIR = Path(__file__).resolve().parents[1] / ".cache" / "baostock"
+_UNCLASSIFIED_SECTOR = "未分类"
+
+
+def _normalize_stock_code(code: Any) -> str:
+    """Normalize ``600519`` / ``600519.SH`` / ``sh.600519`` to ``600519``."""
+    text = str(code or "").strip()
+    if not text:
+        return ""
+    if "." in text:
+        parts = [part for part in text.split(".") if part]
+        six_digit = next(
+            (part for part in parts if part.isdigit() and len(part) == 6),
+            None,
+        )
+        text = six_digit or (parts[-1] if parts else "")
+    return text.zfill(6) if text.isdigit() else text
+
+
+def _load_industry_map() -> dict[str, str]:
+    """Return ``6-digit code -> CSRC industry code`` from the local cache.
+
+    Reads ``.cache/baostock/industry_map*.parquet`` (newest first): the
+    provider's versioned cache and the legacy frozen ``industry_map.parquet``.
+    Both map a 6-digit code to the three-character CSRC industry code (e.g.
+    ``600519 -> C15``, ``000001 -> J66``) because the provider trims baostock's
+    ``"C15酒、饮料和精制茶制造业"`` to its industry code. Returns ``{}`` when no
+    usable cache exists (the caller then falls back to board labels).
+    """
+    if not _INDUSTRY_CACHE_DIR.is_dir():
+        return {}
+    candidates = sorted(
+        (p for p in _INDUSTRY_CACHE_DIR.glob("industry_map*.parquet") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            df = pd.read_parquet(path)
+        except Exception:
+            logger.debug("Unreadable industry cache %s", path, exc_info=True)
+            continue
+        if df is None or df.empty:
+            continue
+        column = "industry" if "industry" in df.columns else df.columns[0]
+        mapping: dict[str, str] = {}
+        for raw_code, raw_industry in df[column].items():
+            code = _normalize_stock_code(raw_code)
+            label = str(raw_industry).strip()
+            if not code or not label or label.lower() in {"nan", "none", "unknown"}:
+                continue
+            mapping[code] = label
+        if mapping:
+            return mapping
+    return {}
+
 
 def _code_to_sector(code: str) -> str:
-    """Map stock code to a simplified sector name."""
+    """Listing-board fallback for a stock code -- NOT an industry.
+
+    First three digits identify the exchange board (main board, STAR,
+    ChiNext, ...). Only used when ``_load_industry_map`` has no cache, and
+    the response then reports ``sector_concentration_basis == "board"``.
+    """
     if not code:
         return "Unknown"
     prefix = code[:3]

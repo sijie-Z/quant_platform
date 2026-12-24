@@ -13,13 +13,17 @@ class UniverseConfig:
 
 @dataclass
 class SyntheticConfig:
-    embedded_alpha: bool = False
+    # Defaults in this module mirror config/default.yaml, which is the single
+    # source of truth for the shipped defaults (including the demo
+    # embedded-alpha flag). A drift guard lives in
+    # tests/test_utils/test_config.py::TestSchemaDefaultsMatchDefaultYaml.
+    embedded_alpha: bool = True
     alpha_strength: float = 0.03
 
 
 @dataclass
 class DataConfig:
-    provider: str = "baostock"
+    provider: str = "synthetic"  # synthetic, baostock, tushare, postgres
     validated: bool = False  # synthetic, baostock, tushare, postgres
     synthetic: SyntheticConfig = field(default_factory=SyntheticConfig)
     start_date: str = "2021-01-01"
@@ -65,10 +69,12 @@ class PortfolioConstraintsConfig:
     max_turnover: float = 0.30
     lot_size: int = 100
     # R8 cost-aware optimizer knobs. All default to 0 = disabled, so the
-    # default backtest path is unchanged.
-    transaction_cost_bps: float = 0.0   # one-way turnover cost in bp
-    turnover_penalty: float = 0.0       # quadratic (w - prev_w) penalty
-    max_participation: float = 0.0      # ADV participation cap, (0, 1] or 0
+    # default backtest path is unchanged. Bounds are enforced both by
+    # PortfolioConstraints.__post_init__ and validate_config() (fail early
+    # at config load time).
+    transaction_cost_bps: float = 0.0   # one-way turnover cost in bp, >= 0
+    turnover_penalty: float = 0.0       # quadratic (w - prev_w) penalty, >= 0
+    max_participation: float = 0.0      # ADV participation cap in [0, 1]; 0 = off
 
 
 @dataclass
@@ -210,13 +216,19 @@ class ExecutionConfig:
 
 @dataclass
 class FactorsConfig:
-    """Factor configuration: which factors are enabled."""
+    """Factor configuration: which factors are enabled.
+
+    ``enabled_technicals`` mirrors ``factors.technical`` in
+    ``config/default.yaml`` (16 enabled factors; ``macd`` and the five
+    K-line-pattern factors are registered but off by default). Keep the two
+    lists in sync -- ``load_config(raw={})`` falls back to this tuple, so a
+    drift silently changes the factor set for partial raw configs.
+    """
     enabled_technicals: tuple[str, ...] = (
         "momentum_1m", "momentum_3m", "momentum_6m", "momentum_12m",
         "volatility_20d", "volatility_60d",
-        "turnover_20d", "rsi_14d", "amplitude_20d", "macd",
+        "turnover_20d", "rsi_14d", "amplitude_20d",
         "efficiency_ratio", "breakout_ignition", "trend_stage", "ma_convergence", "breakout_proximity", "pure_volatility", "mtf_resonance",
-        "kmid", "klen", "kup", "klow", "ksft",
     )
     enabled_fundamentals: tuple[str, ...] = (
         "log_market_cap", "pb_ratio", "pe_ratio", "roe", "asset_growth",

@@ -192,6 +192,20 @@ class TestConfigValidation:
         ({"portfolio": {"constraints": {"max_sector_exposure": -1}}},
          "max_sector_exposure"),
         ({"portfolio": {"constraints": {"lot_size": 0}}}, "lot_size"),
+        ({"portfolio": {"constraints": {"transaction_cost_bps": -1}}},
+         "transaction_cost_bps"),
+        ({"portfolio": {"constraints": {"transaction_cost_bps": float("inf")}}},
+         "transaction_cost_bps"),
+        ({"portfolio": {"constraints": {"turnover_penalty": -0.01}}},
+         "turnover_penalty"),
+        ({"portfolio": {"constraints": {"turnover_penalty": float("nan")}}},
+         "turnover_penalty"),
+        ({"portfolio": {"constraints": {"max_participation": -0.01}}},
+         "max_participation"),
+        ({"portfolio": {"constraints": {"max_participation": 1.5}}},
+         "max_participation"),
+        ({"data": {"max_staleness_days": -1}}, "max_staleness_days"),
+        ({"data": {"max_staleness_days": "3"}}, "max_staleness_days"),
         ({"costs": {"commission": 5.0}}, "commission"),
         ({"costs": {"stamp_tax": -0.5}}, "stamp_tax"),
         ({"costs": {"slippage": -0.1}}, "slippage"),
@@ -251,6 +265,36 @@ class TestConfigValidation:
             raw={"costs": {"stamp_tax": 0.001}},
         ).costs.stamp_tax == pytest.approx(0.001)
 
+    def test_cost_aware_and_staleness_bounds_accept_edge_values(self):
+        """Boundary values are valid: 0 disables the R8 terms/cap and a
+        max_staleness_days of 0 forbids any lag; max_participation=1.0 is the
+        inclusive upper bound."""
+        cfg = load_config(raw={
+            "data": {"max_staleness_days": 0},
+            "portfolio": {"constraints": {
+                "transaction_cost_bps": 0.0,
+                "turnover_penalty": 0.0,
+                "max_participation": 0.0,
+            }},
+        })
+        assert cfg.data.max_staleness_days == 0
+        assert cfg.portfolio.constraints.transaction_cost_bps == 0.0
+        assert cfg.portfolio.constraints.turnover_penalty == 0.0
+        assert cfg.portfolio.constraints.max_participation == 0.0
+
+        cfg = load_config(raw={
+            "data": {"max_staleness_days": 10},
+            "portfolio": {"constraints": {
+                "transaction_cost_bps": 25.0,
+                "turnover_penalty": 0.5,
+                "max_participation": 1.0,
+            }},
+        })
+        assert cfg.data.max_staleness_days == 10
+        assert cfg.portfolio.constraints.transaction_cost_bps == 25.0
+        assert cfg.portfolio.constraints.turnover_penalty == 0.5
+        assert cfg.portfolio.constraints.max_participation == 1.0
+
 
 
 class TestEnvironmentOverrides:
@@ -272,3 +316,42 @@ class TestEnvironmentOverrides:
         monkeypatch.setenv("QUANT_DATA_PROVIDER", "baostock")
         cfg = load_config(raw={"data": {"provider": "synthetic"}})
         assert cfg.data.provider == "baostock"
+
+
+class TestSchemaDefaultsMatchDefaultYaml:
+    """config/default.yaml is the single source of truth for shipped
+    defaults; config/schema.py's dataclass defaults must match it so
+    ``load_config(raw={})`` behaves like ``load_config()`` (the shipped YAML).
+    Guards the three drifts: DataConfig.provider, SyntheticConfig.embedded_alpha
+    and FactorsConfig.enabled_technicals.
+    """
+
+    def test_partial_raw_config_matches_the_shipped_yaml(self):
+        from quant_platform.config.schema import (
+            DataConfig,
+            FactorsConfig,
+            SyntheticConfig,
+        )
+
+        shipped = load_config()
+        partial = load_config(raw={})
+
+        assert DataConfig().provider == shipped.data.provider == "synthetic"
+        assert partial.data.provider == shipped.data.provider
+
+        assert SyntheticConfig().embedded_alpha is True
+        assert shipped.data.synthetic.embedded_alpha is True
+        assert (
+            partial.data.synthetic.embedded_alpha
+            is shipped.data.synthetic.embedded_alpha
+        )
+
+        assert (
+            FactorsConfig().enabled_technicals
+            == shipped.factors.enabled_technicals
+        )
+        assert (
+            partial.factors.enabled_technicals
+            == shipped.factors.enabled_technicals
+        )
+        assert len(shipped.factors.enabled_technicals) == 16
